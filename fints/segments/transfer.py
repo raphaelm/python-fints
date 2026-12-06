@@ -20,14 +20,14 @@ class HKIPZ1(FinTS3Segment):
     sepa_descriptor = DataElementField(type='an', max_length=256, _d="SEPA Descriptor")
     sepa_pain_message = DataElementField(type='bin', _d="SEPA pain message")
 
-# class HKIPZ2(FinTS3Segment):
-#     """SEPA-instant Einzelüberweisung, version 2
-#     
-#     Source: FinTS Financial Transaction Services, Schnittstellenspezifikation, Messages -- Multibankfähige Geschäftsvorfälle """
-#     account = DataElementGroupField(type=KTI1, _d="Kontoverbindung international")
-#     sepa_descriptor = DataElementField(type='an', max_length=256, _d="SEPA Descriptor")
-#     sepa_pain_message = DataElementField(type='bin', _d="SEPA pain message")
-#     allow_convert_sepa_transfer = DataElementField(type="jn", _d="Allow conversion to SEPA transfer if instant-payment not supported")
+class HKIPZ2(FinTS3Segment):
+    """SEPA-instant Einzelüberweisung, version 2
+
+    Source: FinTS Financial Transaction Services, Schnittstellenspezifikation, Messages -- Multibankfähige Geschäftsvorfälle """
+    account = DataElementGroupField(type=KTI1, _d="Kontoverbindung international")
+    sepa_descriptor = DataElementField(type='an', max_length=256, _d="SEPA Descriptor")
+    sepa_pain_message = DataElementField(type='bin', _d="SEPA pain message")
+    allow_convert_sepa_transfer = DataElementField(type="jn", _d="Allow conversion to SEPA transfer if instant-payment not supported")
 
 
 class HKCCM1(FinTS3Segment):

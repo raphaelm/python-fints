@@ -39,7 +39,7 @@ from .segments.dialog import HIRMG2, HIRMS2, HISYN4, HKSYN3
 from .segments.journal import HKPRO3, HKPRO4
 from .segments.saldo import HKSAL5, HKSAL6, HKSAL7
 from .segments.statement import DKKKU2, HKKAZ5, HKKAZ6, HKKAZ7, HKCAZ1, HKKAU2, HKKAU1, HKEKA3, HKEKA4, HKEKA5
-from .segments.transfer import HKCCM1, HKCCS1, HKIPZ1, HKIPM1
+from .segments.transfer import HKCCM1, HKCCS1, HKIPZ1, HKIPZ2, HKIPM1
 from .types import SegmentSequence
 from .utils import (
     MT535_Miniparser, Password, SubclassesMixin,
@@ -884,7 +884,8 @@ class FinTS3Client:
 
     def sepa_transfer(self, account: SEPAAccount, pain_message: str, multiple=False,
                       control_sum=None, currency='EUR', book_as_single=False,
-                      pain_descriptor='urn:iso:std:iso:20022:tech:xsd:pain.001.001.03', instant_payment=False):
+                      pain_descriptor='urn:iso:std:iso:20022:tech:xsd:pain.001.001.03', instant_payment=False,
+                      allow_convert_instant_payment=False):
         """
         Custom SEPA transfer.
 
@@ -896,17 +897,20 @@ class FinTS3Client:
         :param book_as_single: Kindly ask the bank to put multiple transactions as separate lines on the bank statement (defaults to ``False``)
         :param pain_descriptor: URN of the PAIN message schema used.
         :param instant_payment: Whether this is an instant transfer (defaults to ``False``)
+        :param allow_convert_instant_payment: For a single instant transfer sent as HKIPZ version 2: allow the bank
+            to execute it as a regular SEPA transfer if it cannot be sent as an instant payment (defaults to ``False``)
         :return: Returns either a NeedRetryResponse or TransactionResponse
         """
 
         with self._get_dialog() as dialog:
             if multiple:
-                command_class = HKIPM1 if instant_payment else HKCCM1
+                command_classes = (HKIPM1,) if instant_payment else (HKCCM1,)
             else:
-                command_class = HKIPZ1 if instant_payment else HKCCS1
+                # Some banks only offer HKIPZ in version 2
+                command_classes = (HKIPZ1, HKIPZ2) if instant_payment else (HKCCS1,)
 
             hiccxs, hkccx = self._find_highest_supported_command(
-                command_class,
+                *command_classes,
                 return_parameter_segment=True
             )
 
@@ -916,8 +920,8 @@ class FinTS3Client:
                 sepa_pain_message=pain_message.encode(),
             )
 
-            # if instant_payment:
-            #     seg.allow_convert_sepa_transfer = True
+            if hkccx is HKIPZ2:
+                seg.allow_convert_sepa_transfer = allow_convert_instant_payment
 
             if multiple:
                 if hiccxs.parameter.sum_amount_required and control_sum is None:
