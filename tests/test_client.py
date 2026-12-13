@@ -15,6 +15,97 @@ def fints_client(fints_server):
     )
 
 
+def test_vop_only_reply_requires_vop_approval():
+    # Consorsbank answers [HKVPP, HKCCS, HKTAN] for a full match with just
+    # 0025 "Keine Namensabweichung": nothing is executed or sent to TAN yet.
+    from types import SimpleNamespace
+    from fints.client import HIVPP1, NeedVOPResponse
+
+    command = SimpleNamespace(header=SimpleNamespace(type='HKCCS'))
+    tan = object()
+    vop = SimpleNamespace(vop_id=b'vop-id', vop_single_result=SimpleNamespace(result='RCVC'))
+
+    class Reply:
+        def find_segment_first(self, kind, throw=False):
+            return vop if kind is HIVPP1 else None
+
+        def responses(self, segment):
+            return [SimpleNamespace(code='0025')] if segment is command else []
+
+    class Dialog:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def send(self, *segments):
+            return Reply()
+
+    client = FinTS3PinTanClient.__new__(FinTS3PinTanClient)
+    client._find_vop_format_for_segment = lambda command: 'sepade.pain.002.001.10.xsd'
+    client._need_twostep_tan_for_segment = lambda command: True
+    client._get_tan_segment = lambda *args: tan
+
+    response = client._send_pay_with_possible_retry(Dialog(), command, lambda *args: 'executed')
+
+    assert isinstance(response, NeedVOPResponse)
+    assert response.vop_result is vop
+
+
+@pytest.mark.parametrize('bank_code, consors', [('76030080', True), ('12345678', False)])
+def test_vop_approval_segment_order_and_polling(bank_code, consors):
+    from types import SimpleNamespace
+    from fints.client import NeedVOPResponse
+    from fints.formals import BankIdentifier
+    from fints.segments.auth import HKTAN7, HKVPA1
+
+    command = SimpleNamespace(header=SimpleNamespace(type='HKCCS'))
+    vop = SimpleNamespace(vop_id=b'vop-id', vop_single_result=SimpleNamespace(result='RCVC'))
+    sent = []
+
+    class Reply:
+        def responses(self, segment):
+            codes = ['0030', '3955'] if segment is command else []
+            return [SimpleNamespace(code=code) for code in codes]
+
+        def find_segment_first(self, kind, throw=False):
+            return SimpleNamespace(task_reference='ref', challenge='Freigabe in der App')
+
+        def find_segments(self, kinds):
+            return []
+
+    class Dialog:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def send(self, *segments):
+            sent.append(segments)
+            return Reply()
+
+    client = FinTS3PinTanClient.__new__(FinTS3PinTanClient)
+    client.bank_identifier = BankIdentifier(country_identifier='280', bank_code=bank_code)
+    client._get_dialog = lambda: Dialog()
+    client._get_tan_segment = lambda *args: HKTAN7(tan_process=args[1])
+    client.is_challenge_structured = lambda: False
+    client._continue = lambda *args: 'done'
+
+    response = client.approve_vop_response(
+        NeedVOPResponse(vop_result=vop, command_seg=command, resume_method='_continue')
+    )
+
+    types = [type(seg) if seg is not command else 'order' for seg in sent[0]]
+    assert types == ([HKTAN7, HKVPA1, 'order'] if consors else [HKVPA1, 'order', HKTAN7])
+    assert isinstance(response, NeedTANResponse)
+    assert response.decoupled is True
+
+    client.send_tan(response, '')
+    assert [type(seg) for seg in sent[1]] == ([HKTAN7] if consors else [HKVPA1, HKTAN7])
+
+
 def test_get_sepa_accounts(fints_client):
     with fints_client:
         accounts = fints_client.get_sepa_accounts()
