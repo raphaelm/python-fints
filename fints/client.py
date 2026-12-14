@@ -1273,6 +1273,9 @@ class FinTS3PinTanClient(FinTS3Client):
         self.allowed_security_functions = []
         self.selected_security_function = None
         self.selected_tan_medium = tan_medium
+        #: Types of the commands the bank only accepts with a TAN segment,
+        #: whatever its parameters announce, e.g. {'HKKAZ'}
+        self.tan_segment_types = frozenset()
         self._bootstrap_mode = True
         super().__init__(bank_identifier=bank_identifier, user_id=user_id, customer_id=customer_id, *args, **kwargs)
 
@@ -1341,12 +1344,14 @@ class FinTS3PinTanClient(FinTS3Client):
         self.selected_tan_medium = data.get('selected_tan_medium', self.selected_tan_medium)
         self.selected_security_function = data.get('selected_security_function', self.selected_security_function)
         self.allowed_security_functions = data.get('allowed_security_functions', self.allowed_security_functions)
+        self.tan_segment_types = frozenset(data.get('tan_segment_types', self.tan_segment_types))
 
     def _deconstruct_v1(self, including_private=False):
         data = super()._deconstruct_v1(including_private=including_private)
         data.update({
             "selected_security_function": self.selected_security_function,
             "selected_tan_medium": self.selected_tan_medium,
+            "tan_segment_types": sorted(self.tan_segment_types),
         })
 
         if including_private:
@@ -1415,6 +1420,8 @@ class FinTS3PinTanClient(FinTS3Client):
     def _need_twostep_tan_for_segment(self, seg):
         if not self.selected_security_function or self.selected_security_function == '999':
             return False
+        elif seg.header.type in self.tan_segment_types:
+            return True
         else:
             hipins = self.bpd.find_segment_first(HIPINS1)
             if not hipins:
@@ -1427,6 +1434,21 @@ class FinTS3PinTanClient(FinTS3Client):
         return False
 
     def _send_with_possible_retry(self, dialog, command_seg, resume_func):
+        try:
+            return self._send_with_tan_segment_if_needed(dialog, command_seg, resume_func)
+        except FinTSSCARequiredError:
+            if self.selected_security_function in (None, '999') or \
+                    self._need_twostep_tan_for_segment(command_seg):
+                # No TAN segment to add, or it was sent with one already
+                raise
+        # Some banks announce that a command needs no TAN, but reject it
+        # without one (9075). Only with a TAN segment, the bank can ask for the
+        # confirmation (or answer that none is needed). The type is kept, to
+        # send the next ones with a TAN segment right away.
+        self.tan_segment_types = self.tan_segment_types | {command_seg.header.type}
+        return self._send_with_tan_segment_if_needed(dialog, command_seg, resume_func)
+
+    def _send_with_tan_segment_if_needed(self, dialog, command_seg, resume_func):
         with dialog:
             if self._need_twostep_tan_for_segment(command_seg):
                 tan_seg = self._get_tan_segment(command_seg, '4')

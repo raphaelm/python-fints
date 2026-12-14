@@ -57,7 +57,14 @@ def fints_server():
             # Some banks require a strong customer authentication for fetching
             # the transactions
             hkkaz_sca = re.search(rb"'HKKAZ:(\d+):\d+\+", message)
-            if hkkaz_sca and datadict.get('user') == b'test-sca':
+            hktan_sca = re.search(rb"'HKTAN:(\d+):(\d+)\+4\+", message)
+            if hkkaz_sca and hktan_sca and datadict.get('user') == b'test-sca-tan':
+                # Others only with a TAN segment, despite their parameters
+                result.append(b"HIRMG::2+3060::Bitte beachten Sie die enthaltenen Warnungen/Hinweise.'")
+                result.append("HIRMS::2:{}+0030::Auftragsfreigabe erforderlich'".format(hktan_sca.group(1).decode('us-ascii')).encode('us-ascii'))
+                result.append("HITAN::{}:{}+4++{}+Geben Sie die TAN an'".format(hktan_sca.group(2).decode('us-ascii'), hktan_sca.group(1).decode('us-ascii'), uuid.uuid4().hex).encode('us-ascii'))
+                return b"".join(result)
+            if hkkaz_sca and datadict.get('user') in (b'test-sca', b'test-sca-tan'):
                 result.append(b"HIRMG::2+9050::Nachricht teilweise fehlerhaft.'")
                 result.append("HIRMS::2:{}+9075::Starke Authentifizierung erforderlich.'".format(hkkaz_sca.group(1).decode('us-ascii')).encode('us-ascii'))
                 return b"".join(result)
