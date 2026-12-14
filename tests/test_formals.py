@@ -362,3 +362,32 @@ def test_find_by_class():
     assert list(m.find_segments(HNHBS1))[0].__class__ == HNHBS1
 
     assert m.find_segment_first(HNHBS1).header.type == 'HNHBS'
+
+
+def test_password_protect_per_thread():
+    """Masking the PIN while one thread logs does not mask it for another
+    thread sending its message at the same time"""
+    import threading
+    from fints.utils import Password
+
+    pin = Password('1234')
+    protected = threading.Event()
+    done = threading.Event()
+    seen = []
+
+    def log():
+        with Password.protect():
+            seen.append(str(pin))
+            protected.set()
+            done.wait(5)
+
+    thread = threading.Thread(target=log)
+    thread.start()
+    protected.wait(5)
+    seen.append(str(pin))
+    done.set()
+    thread.join()
+    assert seen == ['***', '1234']
+    with Password.protect():
+        assert str(pin) == '***'
+    assert str(pin) == '1234'

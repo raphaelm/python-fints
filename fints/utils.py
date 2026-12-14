@@ -1,4 +1,5 @@
 import base64
+import contextvars
 import json
 import re
 import threading
@@ -242,21 +243,30 @@ class MT535_Miniparser:
         return retval
 
 
+# Whether a Password renders masked, e.g. while a message is logged. Per
+# thread and context: a class attribute would also mask the PIN of a message
+# sent at the same time in another thread, which the bank then rejects.
+_password_protected = contextvars.ContextVar('password_protected', default=False)
+
+
 class Password(str):
-    protected = False
 
     def __init__(self, value):
         self.value = value
         self.blocked = False
 
+    @property
+    def protected(self):
+        return _password_protected.get()
+
     @classmethod
     @contextmanager
     def protect(cls):
+        token = _password_protected.set(True)
         try:
-            cls.protected = True
             yield None
         finally:
-            cls.protected = False
+            _password_protected.reset(token)
 
     def block(self):
         self.blocked = True
