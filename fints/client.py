@@ -1488,7 +1488,14 @@ class FinTS3PinTanClient(FinTS3Client):
                     # the payment status report (pain.002)
                     vop_result = VoPResult.from_hivpp(hivpp)
                      # Not Applicable, No Match, Close Match, or exact match but still requires confirmation
-                    if vop_result.result in ('RVNA', 'RVNM', 'RVMC')  or (vop_result.result == 'RCVC' and '3945' in [res.code for res in response.responses(tan_seg)]): 
+                    # 3945 (release only with the confirmation of the VoP)
+                    # in the first answer belongs to the check, which the bank
+                    # had not done yet if it was polled: the polled match is
+                    # confirmed with the execution of the checked order below
+                    if vop_result.result in ('RVNA', 'RVNM', 'RVMC') or (
+                        vop_result.result == 'RCVC' and not polled
+                        and '3945' in [res.code for res in response.responses(tan_seg)]
+                    ):
                         return NeedVOPResponse(
                             vop_result=hivpp,
                             command_seg=command_seg,
