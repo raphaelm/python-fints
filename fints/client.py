@@ -1598,6 +1598,10 @@ class FinTS3PinTanClient(FinTS3Client):
                     self.set_tan_mechanism('999')
 
         if response.code == '9010':
+            if not dialog.need_init:
+                # In an initialized dialog, 9010 rejects an order, e.g.
+                # "Ungültiger Wert in Pain Nachricht.": the bank's text says why
+                raise FinTSClientError("{} {}".format(response.code, response.text))
             raise FinTSClientError("Error during dialog initialization, could not fetch BPD. Please check that you "
                                    "passed the correct bank identifier to the HBCI URL of the correct bank.")
 
