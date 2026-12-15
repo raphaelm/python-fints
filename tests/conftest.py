@@ -45,7 +45,7 @@ def fints_server():
                 if pinmatch.group(2):
                     tan = pinmatch.group(2).decode('us-ascii')
 
-            if pin not in ('1234', '3938'):
+            if pin not in ('1234', '3938', '9800'):
                 return "HIRMG::2+9910::Pin ungültig'".encode('utf-8')
 
             result = []
@@ -81,6 +81,9 @@ def fints_server():
                 result.append("HISYN::4:5+{}'".format(system_id).encode('us-ascii'))
 
             if b"'HKSPA:" in message:
+                if pin == '9800':
+                    # Some banks abort the dialog when they reject an order
+                    return "HIRMG::2+9050::Die Nachricht enthält Fehler.+9800::Dialog abgebrochen+9942::PIN falsch'".encode('iso-8859-1')
                 result.append(b"HISPA::1:4+J:DE111234567800000001:GENODE23X42:00001::280:1234567890'")
 
             hkkaz = re.search(rb"'HKKAZ:(\d+):7\+[^+]+\+N(?:\+[^+]*\+[^+]*\+[^+]*\+([^+]*))?'", message)

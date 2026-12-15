@@ -7,7 +7,7 @@ from .exceptions import *
 from .formals import CUSTOMER_ID_ANONYMOUS, Language2, SystemIDStatus
 from .message import FinTSCustomerMessage, MessageDirection
 from .segments.auth import HKIDN2, HKVVB3
-from .segments.dialog import HKEND1
+from .segments.dialog import HIRMG2, HKEND1
 from .segments.message import HNHBK3, HNHBS1
 from .utils import compress_datablob, decompress_datablob
 
@@ -158,7 +158,16 @@ class FinTSDialog:
                 raise FinTSDialogError('Could not find dialog_id')
             self.dialog_id = seg.dialog_id
 
-        self.client.process_response_message(self, response, internal_send=internal_send)
+        aborted = any(resp.code == '9800' for seg in response.find_segments(HIRMG2) for resp in seg.responses)
+        try:
+            self.client.process_response_message(self, response, internal_send=internal_send)
+        finally:
+            if aborted:
+                # The bank aborted the dialog: nothing can be sent in it any
+                # more, not even its end, also when processing the answer
+                # raised. Only after processing it, which takes every error
+                # in a dialog not open yet for a wrong PIN.
+                self.open = False
 
         return response
 
