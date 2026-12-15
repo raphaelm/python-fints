@@ -1475,6 +1475,7 @@ class FinTS3PinTanClient(FinTS3Client):
                 segments = vop_seg + [command_seg, tan_seg]
 
                 response = dialog.send(*segments)
+                self._raise_if_order_rejected(response)
 
                 if vop_standard:
                     hivpp = response.find_segment_first(HIVPP1, throw=True)
@@ -1502,8 +1503,6 @@ class FinTS3PinTanClient(FinTS3Client):
                             resp.code == '3955',
                             hivpp,
                         )
-                    if resp.code.startswith('9'):
-                        self._raise_if_order_rejected(response)
             else:
                 response = dialog.send(command_seg)
 
@@ -1541,6 +1540,7 @@ class FinTS3PinTanClient(FinTS3Client):
             tan_seg = self._get_tan_segment(challenge.command_seg, '4')
             segments = vop_seg + [challenge.command_seg, tan_seg]
             response = dialog.send(*segments)
+            self._raise_if_order_rejected(response)
 
             for resp in response.responses(tan_seg):
                 if resp.code in ('0030', '3955'):

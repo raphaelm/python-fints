@@ -3,6 +3,8 @@ from types import SimpleNamespace
 import pytest
 
 from fints.client import FinTS3PinTanClient, NeedTANResponse, NeedVOPResponse
+from fints.exceptions import FinTSClientError
+from fints.message import FinTSInstituteMessage
 from fints.segments.auth import EVPE, HIVPP1
 from fints.types import SegmentSequence
 from fints.vop import VoPResult
@@ -99,6 +101,7 @@ def _send_batch(mocker, report, tan_codes=('0030',)):
     hivpp = HIVPP1(vop_id=b'VOP-ID', payment_status_report=report)
     response = SimpleNamespace(
         find_segment_first=lambda query, throw=False: hivpp if query is HIVPP1 else None,
+        find_segments=lambda query: [],
         responses=lambda seg: [SimpleNamespace(code=code) for code in tan_codes],
     )
     dialog = mocker.MagicMock()
@@ -153,3 +156,49 @@ def test_batch_match_tan_with_vop_id(mocker):
     segments = dialog.send.call_args.args
     assert segments[0].vop_id == b'VOP-ID'
     assert segments[1] == 'HKTAN'
+
+
+def _order_rejected_client(mocker, answer):
+    """A client whose dialog answers an order with the bank's message"""
+    client = FinTS3PinTanClient(
+        '12345678', 'test1', '1234', 'https://fints.example.com/',
+        product_id='TEST-123', product_version='1.2.3',
+    )
+    dialog = mocker.MagicMock()
+    dialog.__enter__.return_value = dialog
+    dialog.send.return_value = FinTSInstituteMessage(None, answer.encode('iso-8859-1'))
+    mocker.patch.object(client, '_get_dialog', return_value=dialog)
+    mocker.patch.object(client, '_find_vop_format_for_segment',
+                        return_value='urn:iso:std:iso:20022:tech:xsd:pain.002.001.10')
+    mocker.patch.object(client, '_need_twostep_tan_for_segment', return_value=True)
+    mocker.patch.object(client, '_get_tan_segment',
+                        return_value=SimpleNamespace(header=SimpleNamespace(number=4)))
+    return client, dialog
+
+
+REJECTED = (
+    "HIRMG:2:2+9050::Die Nachricht enthält Fehler.'"
+    "HIRMS:3:2:4+9210::IBAN ungültig'"
+)
+
+
+def test_order_rejected(mocker):
+    """The bank rejects the order instead of checking the payee: its texts
+    are raised, not a missing HIVPP"""
+    client, dialog = _order_rejected_client(mocker, REJECTED)
+    command_seg = SimpleNamespace(header=SimpleNamespace(type='HKCCS'))
+    with pytest.raises(FinTSClientError, match='^9210 IBAN ungültig; 9050 Die Nachricht enthält Fehler.$'):
+        client._send_pay_with_possible_retry(dialog, command_seg, client._continue_sepa_transfer)
+
+
+def test_approval_rejected(mocker):
+    """The bank rejects the order executed despite a mismatch: its texts are
+    raised"""
+    client, dialog = _order_rejected_client(mocker, REJECTED)
+    challenge = NeedVOPResponse(
+        HIVPP1(vop_id=b'VOP-ID'),
+        SimpleNamespace(header=SimpleNamespace(type='HKCCS')),
+        '_continue_sepa_transfer',
+    )
+    with pytest.raises(FinTSClientError, match='^9210 IBAN ungültig'):
+        client.approve_vop_response(challenge)
