@@ -1,5 +1,6 @@
 import datetime
 import logging
+import time
 from abc import ABCMeta, abstractmethod
 from base64 import b64decode
 from collections import OrderedDict
@@ -28,7 +29,7 @@ from .security import (
     PinTanTwoStepAuthenticationMechanism,
 )
 from .segments.accounts import HISPA1, HKSPA1
-from .segments.auth import HIPINS1, HKTAB4, HKTAB5, HKTAN2, HKTAN3, HKTAN5, HKTAN6, HKTAN7, HIVPPS1, HIVPP1, PSRD1, HKVPA1
+from .segments.auth import HIPINS1, HKTAB4, HKTAB5, HKTAN2, HKTAN3, HKTAN5, HKTAN6, HKTAN7, HIVPPS1, HIVPP1, PSRD1, HKVPA1, HKVPP1
 from .segments.bank import HIBPA3, HIUPA4, HKKOM4
 from .segments.debit import (
     HKDBS1, HKDBS2, HKDMB1, HKDMC1, HKDME1, HKDME2,
@@ -1466,7 +1467,6 @@ class FinTS3PinTanClient(FinTS3Client):
         vop_seg = []
         vop_standard = self._find_vop_format_for_segment(command_seg)
         if vop_standard:
-            from .segments.auth import HKVPP1
             vop_seg = [HKVPP1(supported_reports=PSRD1(psrd=[vop_standard]))]
 
         with dialog:
@@ -1479,6 +1479,10 @@ class FinTS3PinTanClient(FinTS3Client):
 
                 if vop_standard:
                     hivpp = response.find_segment_first(HIVPP1, throw=True)
+                    # Only a bank which gives a polling id is asked again
+                    polled = bool(hivpp.polling_id) and self._vop_pending(hivpp)
+                    if polled:
+                        hivpp = self._poll_vop_result(dialog, hivpp, response, vop_standard)
 
                     # For a single transfer in the segment, for a batch in
                     # the payment status report (pain.002)
@@ -1490,6 +1494,14 @@ class FinTS3PinTanClient(FinTS3Client):
                             command_seg=command_seg,
                             resume_method=resume_func,
                         )
+                    if polled:
+                        # The answer to a poll asks for no TAN: the checked
+                        # order is sent for the execution, as after a mismatch
+                        return self.approve_vop_response(NeedVOPResponse(
+                            vop_result=hivpp,
+                            command_seg=command_seg,
+                            resume_method=resume_func,
+                        ))
                 else:
                     hivpp = None
 
@@ -1507,6 +1519,53 @@ class FinTS3PinTanClient(FinTS3Client):
                 response = dialog.send(command_seg)
 
             return resume_func(command_seg, response)
+
+    #: Seconds to wait before polling the result of the Verification of
+    #: Payee, if the bank does not say
+    vop_poll_wait = 2
+    #: Polls of the result of the Verification of Payee before giving up
+    vop_max_polls = 15
+
+    @staticmethod
+    def _vop_pending(hivpp):
+        """Return whether the bank has no result of the Verification of Payee
+        yet: none at all, or pending (PDNG)"""
+        if VoPResult.from_hivpp(hivpp).result == 'PDNG':
+            return True
+        single = hivpp.vop_single_result
+        return not (
+            hivpp.vop_id or hivpp.payment_status_report or (single is not None and single.result)
+        )
+
+    @staticmethod
+    def _touchdown(response):
+        """Return the touchdown point (Aufsetzpunkt, 3040) of an answer"""
+        for seg in response.find_segments(HIRMS2):
+            for resp in seg.responses:
+                if resp.code == '3040' and resp.parameters:
+                    return resp.parameters[0]
+        return None
+
+    def _poll_vop_result(self, dialog, hivpp, response, vop_standard):
+        """Poll the result of the Verification of Payee, which the bank has
+        not checked yet: with the polling id, after the time the bank asks to
+        wait. Return the HIVPP with the result."""
+        touchdown = self._touchdown(response)
+        for __ in range(self.vop_max_polls):
+            if not hivpp.polling_id:
+                break
+            time.sleep(hivpp.wait_for_seconds or self.vop_poll_wait)
+            response = dialog.send(HKVPP1(
+                supported_reports=PSRD1(psrd=[vop_standard]),
+                polling_id=hivpp.polling_id,
+                aufsetzpunkt=touchdown,
+            ))
+            self._raise_if_order_rejected(response)
+            hivpp = response.find_segment_first(HIVPP1) or hivpp
+            touchdown = self._touchdown(response) or touchdown
+            if not self._vop_pending(hivpp):
+                return hivpp
+        raise FinTSClientError("The bank sent no result of the Verification of Payee in time.")
 
     @staticmethod
     def _raise_if_order_rejected(response):

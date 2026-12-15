@@ -202,3 +202,64 @@ def test_approval_rejected(mocker):
     )
     with pytest.raises(FinTSClientError, match='^9210 IBAN ungültig'):
         client.approve_vop_response(challenge)
+
+
+def _hivpp_answer(hivpp, tan_codes=()):
+    return SimpleNamespace(
+        find_segment_first=lambda query, throw=False: hivpp if query is HIVPP1 else None,
+        find_segments=lambda query: [],
+        responses=lambda seg: [SimpleNamespace(code=code) for code in tan_codes],
+    )
+
+
+def _send_polled(mocker, *answers):
+    """Send a transfer whose check the bank answers with the answers, one
+    per message: first pending, with a polling id"""
+    client, dialog = _order_rejected_client(mocker, '')
+    dialog.send.side_effect = [
+        _hivpp_answer(HIVPP1(polling_id=b'POLL', wait_for_seconds=1)),
+    ] + list(answers)
+    sleep = mocker.patch('fints.client.time.sleep')
+    mocker.patch.object(client, 'is_challenge_structured', return_value=False)
+    mocker.patch('fints.client.NeedTANResponse._parse_tan_challenge')
+    command_seg = SimpleNamespace(header=SimpleNamespace(type='HKCCS'))
+    response = client._send_pay_with_possible_retry(dialog, command_seg, client._continue_sepa_transfer)
+    return client, dialog, sleep, response
+
+
+def test_poll_match(mocker):
+    """The bank has no result yet: it is polled, after the time it asks to
+    wait, then the matching order is sent with the VoP id for the TAN"""
+    client, dialog, sleep, response = _send_polled(
+        mocker,
+        _hivpp_answer(HIVPP1(polling_id=b'POLL', vop_single_result=EVPE(result='PDNG'))),
+        _hivpp_answer(HIVPP1(vop_id=b'VOP-ID', vop_single_result=EVPE(result='RCVC'))),
+        _hivpp_answer(None, tan_codes=('0030',)),
+    )
+    assert isinstance(response, NeedTANResponse)
+    # As long as the bank asks to, else 2 seconds
+    assert [call.args for call in sleep.call_args_list] == [(1,), (2,)]
+    polls = [call.args[0] for call in dialog.send.call_args_list[1:3]]
+    assert [(p.header.type, p.polling_id) for p in polls] == [('HKVPP', b'POLL')] * 2
+    execution = dialog.send.call_args_list[3].args
+    assert execution[0].header.type == 'HKVPA'
+    assert execution[0].vop_id == b'VOP-ID'
+
+
+def test_poll_mismatch(mocker):
+    """A mismatch found after polling is shown before executing"""
+    client, dialog, sleep, response = _send_polled(
+        mocker,
+        _hivpp_answer(HIVPP1(vop_id=b'VOP-ID', vop_single_result=EVPE(result='RVNM'))),
+    )
+    assert isinstance(response, NeedVOPResponse)
+    assert response.result.result == 'RVNM'
+    assert dialog.send.call_count == 2
+
+
+def test_poll_no_result(mocker):
+    """No result after the polls: the transfer is not executed"""
+    mocker.patch.object(FinTS3PinTanClient, 'vop_max_polls', 2)
+    pending = _hivpp_answer(HIVPP1(polling_id=b'POLL'))
+    with pytest.raises(FinTSClientError, match='no result of the Verification of Payee'):
+        _send_polled(mocker, pending, pending)
