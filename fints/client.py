@@ -41,6 +41,7 @@ from .segments.saldo import HKSAL5, HKSAL6, HKSAL7
 from .segments.statement import DKKKU2, HKKAZ5, HKKAZ6, HKKAZ7, HKCAZ1, HKKAU2, HKKAU1, HKEKA3, HKEKA4, HKEKA5
 from .segments.transfer import HKCCM1, HKCCS1, HKIPZ1, HKIPM1
 from .types import SegmentSequence
+from .vop import VoPResult
 from .utils import (
     MT535_Miniparser, Password, SubclassesMixin,
     compress_datablob, decompress_datablob, mt940_to_array,
@@ -1119,6 +1120,12 @@ class NeedVOPResponse(NeedRetryResponse):
     def __repr__(self):
         return '<o.__class__.__name__(vop_result={o.vop_result!r})>'.format(o=self)
 
+    @property
+    def result(self):
+        """The :class:`~fints.vop.VoPResult` of the check, with the result per
+        transfer for a batch"""
+        return VoPResult.from_hivpp(self.vop_result)
+
     @classmethod
     def _from_data_v1(cls, data):
         if data["version"] == 1:
@@ -1472,7 +1479,9 @@ class FinTS3PinTanClient(FinTS3Client):
                 if vop_standard:
                     hivpp = response.find_segment_first(HIVPP1, throw=True)
 
-                    vop_result = hivpp.vop_single_result
+                    # For a single transfer in the segment, for a batch in
+                    # the payment status report (pain.002)
+                    vop_result = VoPResult.from_hivpp(hivpp)
                      # Not Applicable, No Match, Close Match, or exact match but still requires confirmation
                     if vop_result.result in ('RVNA', 'RVNM', 'RVMC')  or (vop_result.result == 'RCVC' and '3945' in [res.code for res in response.responses(tan_seg)]): 
                         return NeedVOPResponse(
@@ -1567,7 +1576,7 @@ class FinTS3PinTanClient(FinTS3Client):
                 self._pending_tan = tan
 
             vop_seg = []
-            if challenge.vop_result and challenge.vop_result.vop_single_result.result == 'RCVC':
+            if challenge.vop_result and VoPResult.from_hivpp(challenge.vop_result).is_match:
                 vop_seg = [HKVPA1(vop_id=challenge.vop_result.vop_id)]
             segments = vop_seg + [tan_seg]
             response = dialog.send(*segments)
