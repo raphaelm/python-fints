@@ -177,6 +177,9 @@ def fints_server():
                 if task:
                     if tan == task['tan']:
                         result.append("HIRMS::2:{}+0010::Transfer {} to {} re {}'".format(segno, task['amount'], task['recv'], repr(task['memo']).replace("'", "?'")).encode('iso-8859-1'))
+                    elif tan == '98000':
+                        # Some banks abort the dialog for a wrong TAN
+                        return "HIRMG::2+9050::Die Nachricht enthält Fehler.+9800::Dialog abgebrochen+9941::TAN ungültig. Bitte richtige TAN eingeben.'HIRMS::2:{}+3999::Auftrag abgelehnt.'".format(segno).encode('iso-8859-1')
                     else:
                         result.append("HIRMS::2:{}+9941::TAN ungültig'".format(segno).encode('iso-8859-1'))
 
