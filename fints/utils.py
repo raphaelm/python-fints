@@ -17,7 +17,10 @@ from .models import Holding
 
 def mt940_to_array(data):
     data = data.replace("@@", "\r\n")
-    data = data.replace("-0000", "+0000")
+    # mt-940 once failed on the offset -0000 of the date/time indication. Only
+    # that field is changed: the text of the transactions keeps e.g. a
+    # reference like RE-0000123
+    data = re.sub(r"(?m)^(:13D:\d{10})-0000", r"\1+0000", data)
     transactions = mt940.models.Transactions()
     return transactions.parse(data)
 
