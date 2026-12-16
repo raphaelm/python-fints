@@ -445,6 +445,10 @@ class FinTS3Client:
 
     def _get_sepa_accounts(self, command_seg, response):
         self.accounts = []
+        if not response.find_segment_first(HISPA1):
+            # Without an answer to the command, the errors of the bank say
+            # why, e.g. "9941 TAN ungültig"
+            self._raise_if_order_rejected(response)
         for seg in response.find_segments(HISPA1, throw=True):
             self.accounts.extend(seg.accounts)
 
@@ -945,6 +949,9 @@ class FinTS3Client:
         return retval
 
     def _continue_dialog_initialization(self, command_seg, response):
+        # A rejected TAN, e.g. "9941 TAN ungültig" without an aborted dialog,
+        # does not confirm the login
+        self._raise_if_order_rejected(response)
         return response
 
     def sepa_debit(self, account: SEPAAccount, pain_message: str, multiple=False, cor1=False,
@@ -1432,7 +1439,9 @@ class FinTS3PinTanClient(FinTS3Client):
                             resp.code == '3955',
                         )
                     if resp.code.startswith('9'):
-                        raise Exception("Error response: {!r}".format(response))
+                        # E.g. "9955 TAN-Medium unbekannt": the bank's text, not
+                        # a bare exception with the whole message
+                        self._raise_if_order_rejected(response)
             else:
                 response = dialog.send(command_seg)
 
@@ -1492,11 +1501,25 @@ class FinTS3PinTanClient(FinTS3Client):
                             hivpp,
                         )
                     if resp.code.startswith('9'):
-                        raise Exception("Error response: {!r}".format(response))
+                        self._raise_if_order_rejected(response)
             else:
                 response = dialog.send(command_seg)
 
             return resume_func(command_seg, response)
+
+    @staticmethod
+    def _raise_if_order_rejected(response):
+        """Raise the errors (9xxx) of the bank in its answer to an order, with
+        its texts: those to the segments first, which say why, e.g. "9210
+        IBAN ungültig", then those to the whole message."""
+        errors = []
+        for seg in list(response.find_segments(HIRMS2)) + list(response.find_segments(HIRMG2)):
+            for resp in seg.responses:
+                error = '{} {}'.format(resp.code, resp.text)
+                if resp.code.startswith('9') and error not in errors:
+                    errors.append(error)
+        if errors:
+            raise FinTSClientError('; '.join(errors))
 
     def is_challenge_structured(self):
         param = self.get_tan_mechanisms()[self.get_current_tan_mechanism()]
