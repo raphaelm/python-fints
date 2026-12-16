@@ -1598,8 +1598,19 @@ class FinTS3PinTanClient(FinTS3Client):
                     self.set_tan_mechanism('999')
 
         if response.code == '9010':
+            if not dialog.need_init:
+                # In an initialized dialog, 9010 rejects an order, e.g.
+                # "Ungültiger Wert in Pain Nachricht.": the bank's text says why
+                raise FinTSClientError("{} {}".format(response.code, response.text))
             raise FinTSClientError("Error during dialog initialization, could not fetch BPD. Please check that you "
                                    "passed the correct bank identifier to the HBCI URL of the correct bank.")
+
+        words = ''.join(c if c.isalnum() else ' ' for c in response.text or '').upper().split()
+        if response.code == '9340' and not dialog.need_init and 'PIN' not in words:
+            # Some banks, e.g. Atruvia, reject an order with 9340 "Auftrag
+            # abgelehnt.", e.g. without the TAN asked for at the start of the
+            # dialog: not a wrong PIN, which must not be blocked for it
+            raise FinTSClientError("{} {}".format(response.code, response.text))
 
         if ((not dialog.open and response.code.startswith('9')) and not self._bootstrap_mode)  or response.code in ('9340', '9910', '9930', '9931', '9942'):
             # Assume all 9xxx errors in a not-yet-open dialog refer to the PIN or authentication
