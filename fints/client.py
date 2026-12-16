@@ -445,6 +445,10 @@ class FinTS3Client:
 
     def _get_sepa_accounts(self, command_seg, response):
         self.accounts = []
+        if not response.find_segment_first(HISPA1):
+            # Without an answer to the command, the errors of the bank say
+            # why, e.g. "9941 TAN ungültig"
+            self._raise_if_order_rejected(response)
         for seg in response.find_segments(HISPA1, throw=True):
             self.accounts.extend(seg.accounts)
 
@@ -945,6 +949,9 @@ class FinTS3Client:
         return retval
 
     def _continue_dialog_initialization(self, command_seg, response):
+        # A rejected TAN, e.g. "9941 TAN ungültig" without an aborted dialog,
+        # does not confirm the login
+        self._raise_if_order_rejected(response)
         return response
 
     def sepa_debit(self, account: SEPAAccount, pain_message: str, multiple=False, cor1=False,
