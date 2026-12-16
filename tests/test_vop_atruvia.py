@@ -2,7 +2,7 @@
 Raiffeisenbanken) does it, recorded from a transfer, with made-up names and
 IBAN: the result of the check is only polled, and comes as a payment status
 report, also for one transfer."""
-from fints.client import FinTS3PinTanClient, NeedTANResponse
+from fints.client import FinTS3PinTanClient, NeedTANResponse, NeedVOPResponse
 from fints.message import FinTSInstituteMessage
 from fints.segments.auth import HKTAN6
 from fints.segments.transfer import HKCCS1
@@ -90,3 +90,53 @@ def test_atruvia_single_transfer(mocker):
     sleep.assert_called_once_with(2)
     assert sent[2][0].vop_id == b'VOP-ID'
     assert response.vop_result.vop_id == b'VOP-ID'
+
+
+# The poll result of a payee whose name could not be checked: Atruvia sends the
+# group status RVCM, unknown to the client, and RVNA for the transfer
+PAIN002_NOT_APPLICABLE = PAIN002.replace(
+    b'<GrpSts>RCVC</GrpSts>', b'<GrpSts>RVCM</GrpSts>'
+).replace(b'<TxSts>RCVC</TxSts>', b'<TxSts>RVNA</TxSts>')
+CHECK_RESULT_NOT_APPLICABLE = (
+    "HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Warnungen/Hinweise.'"
+    "HIRMS:3:2:3+3090::Ergebnis des Namensabgleichs prüfen.'"
+    "HIVPP:4:1:3+@6@VOP-ID+++urn?:iso?:std?:iso?:20022?:tech?:xsd?:pain.002.001.10"
+    "+@{}@".format(len(PAIN002_NOT_APPLICABLE))
+).encode('iso-8859-1') + PAIN002_NOT_APPLICABLE + b"'"
+
+
+def test_atruvia_not_applicable(mocker):
+    """A polled result which is no full match is returned to be confirmed,
+    the order is not executed"""
+    client = FinTS3PinTanClient(
+        '12345678', 'test1', '1234', 'https://fints.example.com/',
+        product_id='TEST-123', product_version='1.2.3',
+    )
+    answers = [CHECK_PENDING, CHECK_RESULT_NOT_APPLICABLE]
+    sent = []
+
+    def send(*segments):
+        for number, segment in enumerate(segments, 3):
+            segment.header.number = number
+        sent.append(segments)
+        return FinTSInstituteMessage(None, answers.pop(0))
+
+    dialog = mocker.MagicMock()
+    dialog.__enter__.return_value = dialog
+    dialog.send.side_effect = send
+    mocker.patch.object(client, '_get_dialog', return_value=dialog)
+    mocker.patch.object(client, '_find_vop_format_for_segment',
+                        return_value='urn:iso:std:iso:20022:tech:xsd:pain.002.001.10')
+    mocker.patch.object(client, '_need_twostep_tan_for_segment', return_value=True)
+    mocker.patch.object(client, '_get_tan_segment',
+                        side_effect=lambda *args: HKTAN6(tan_process='4', segment_type='HKCCS'))
+    mocker.patch('fints.client.time.sleep')
+
+    response = client._send_pay_with_possible_retry(dialog, HKCCS1(), client._continue_sepa_transfer)
+
+    assert isinstance(response, NeedVOPResponse)
+    assert response.result.result == 'RVNA'
+    assert response.result.transactions[0].result == 'RVNA'
+    assert [[seg.header.type for seg in segments] for segments in sent] == [
+        ['HKVPP', 'HKCCS', 'HKTAN'], ['HKVPP'],
+    ]

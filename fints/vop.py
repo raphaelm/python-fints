@@ -117,6 +117,8 @@ class VoPResult:
             return VOP_MATCH
         if VOP_PENDING in results:
             return VOP_PENDING
-        if group_status and group_status != VOP_MATCH:
+        # Only a known result of the group: Atruvia sends e.g. RVCM, which
+        # says nothing more than the results of the transfers
+        if group_status in (VOP_CLOSE_MATCH, VOP_NO_MATCH, VOP_NOT_APPLICABLE):
             return group_status
         return next(result for result in results if result != VOP_MATCH)
