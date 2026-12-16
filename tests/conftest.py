@@ -84,6 +84,26 @@ def fints_server():
                 result.append(b"HISPA::1:4+J:DE111234567800000001:GENODE23X42:00001::280:1234567890'")
 
             hkkaz = re.search(rb"'HKKAZ:(\d+):7\+[^+]+\+N(?:\+[^+]*\+[^+]*\+[^+]*\+([^+]*))?'", message)
+
+            # Some banks ask for a TAN to fetch older transactions, here the
+            # ones of 1999, once per dialog
+            hkkaz_tan = re.search(rb"'HKKAZ:(\d+):7\+[^+]+\+N\+1999\d{4}(?:\+\+\+([^+']+))?'", message)
+            hktan_kaz = re.search(rb"'HKTAN:(\d+):(\d+)\+4\+", message)
+            if hkkaz_tan and datadict.get('kaz_confirmed'):
+                hkkaz = hkkaz_tan
+            elif hkkaz_tan and hktan_kaz:
+                ref = uuid.uuid4().hex
+                datadict.setdefault('pending', {})[ref] = {'kaz_seg': hkkaz_tan.group(1), 'tan': '123456'}
+                result.append("HIRMS::2:{}+0030::Auftragsfreigabe erforderlich'".format(hktan_kaz.group(1).decode('us-ascii')).encode('us-ascii'))
+                result.append("HITAN::{}:{}+4++{}+Geben Sie TAN 123456 an'".format(hktan_kaz.group(2).decode('us-ascii'), hktan_kaz.group(1).decode('us-ascii'), ref).encode('us-ascii'))
+            hktan_kaz = re.search(rb"'HKTAN:\d+:\d+\+2\+\+\+\+([^+]+)\+", message)
+            if hktan_kaz:
+                task = datadict.get('pending', {}).get(hktan_kaz.group(1).decode('us-ascii'))
+                if task and 'kaz_seg' in task and tan == task['tan']:
+                    # The answer to the TAN refers to the confirmed order
+                    del datadict['pending'][hktan_kaz.group(1).decode('us-ascii')]
+                    datadict['kaz_confirmed'] = True
+                    hkkaz = re.search(rb"'HKKAZ:(\d+):7()'", b"'HKKAZ:" + task['kaz_seg'] + b":7'")
             if hkkaz:
                 if hkkaz.group(2):
                     startat = int(hkkaz.group(2).decode('us-ascii'), 10)
