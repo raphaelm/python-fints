@@ -1641,6 +1641,9 @@ class FinTS3PinTanClient(FinTS3Client):
             # Fail-safe block all further attempts with this PIN
             if self.pin:
                 self.pin.block()
+            # Nothing can be sent with the blocked PIN, not even the end of
+            # the dialog, which would hide this error with its own
+            dialog.open = False
             raise FinTSClientPINError("Error during dialog initialization, PIN wrong?")
 
         if response.code == '3938':
@@ -1649,6 +1652,9 @@ class FinTS3PinTanClient(FinTS3Client):
             # one chance to get it right, let's rather error iout.
             if self.pin:
                 self.pin.block()
+            # Nothing can be sent with the blocked PIN, not even the end of
+            # the dialog, which would hide this error with its own
+            dialog.open = False
             raise FinTSClientTemporaryAuthError("Account is temporarily locked.")
 
         if response.code == '9075':
