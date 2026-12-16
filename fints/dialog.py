@@ -30,6 +30,8 @@ class FinTSDialog:
         self.dialog_id = DIALOG_ID_UNASSIGNED
         self.paused = False
         self._context_count = 0
+        # A fetch with touchdowns which is not finished yet, kept by the client
+        self.touchdown_fetch = None
 
     def __enter__(self):
         if self._context_count == 0:
@@ -205,9 +207,15 @@ class FinTSDialog:
                     return "client"
                 return None
 
+        fetch = self.touchdown_fetch
+        if fetch and callable(fetch['response_processor']):
+            # Only the client object which started this fetch can continue it
+            fetch = None
+
         pickle_out = io.BytesIO()
         SmartPickler(pickle_out, protocol=4).dump({
-            k: getattr(self, k) for k in [
+            'touchdown_fetch': fetch,
+            **{k: getattr(self, k) for k in [
                 'next_message_number',
                 'messages',
                 'auth_mechanisms',
@@ -216,7 +224,7 @@ class FinTSDialog:
                 'need_init',
                 'lazy_init',
                 'dialog_id',
-            ]
+            ]},
         })
 
         data_pickled = pickle_out.getvalue()
