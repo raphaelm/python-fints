@@ -60,6 +60,8 @@ def test_batch_result():
     ([MATCH, ('E2E-2', 'PDNG', 'X', 'DE02100100100006820101', None), CLOSE_MATCH], None, 'PDNG'),
     ([MATCH, CLOSE_MATCH], 'RVNM', 'RVNM'),
     ([], 'RCVC', 'RCVC'),
+    # A group status unknown to the client: the result of the transfers
+    ([MATCH, CLOSE_MATCH], 'RVCM', 'RVMC'),
 ])
 def test_batch_result_summary(transactions, group_status, expected):
     """The order only matches if all transfers match"""
