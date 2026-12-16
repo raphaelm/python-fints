@@ -1101,6 +1101,9 @@ class FinTS3Client:
         if self._standing_dialog:
             raise Exception("Cannot resume dialog, existing standing dialog")
         self._standing_dialog = FinTSDialog.create_resume(self, dialog_data)
+        # The resumed dialog is initialized: the bootstrap is over, as in
+        # __enter__()
+        self._bootstrap_mode = False
         with self._standing_dialog:
             yield self
         self._standing_dialog = None
@@ -1272,6 +1275,14 @@ class FinTS3PinTanClient(FinTS3Client):
         self.selected_tan_medium = tan_medium
         self._bootstrap_mode = True
         super().__init__(bank_identifier=bank_identifier, user_id=user_id, customer_id=customer_id, *args, **kwargs)
+
+    def __enter__(self):
+        retval = super().__enter__()
+        # The bootstrap (fetch_tan_mechanisms(), get_tan_media()) is done
+        # without a standing dialog: errors like 9075 are not expected anymore
+        # once the standing dialog has been initialized
+        self._bootstrap_mode = False
+        return retval
 
     def _new_dialog(self, lazy_init=False):
         if self.pin is None:
