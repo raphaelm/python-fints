@@ -57,6 +57,9 @@ DATA_BLOB_MAGIC_RETRY = b'python-fints_RETRY_DATABLOB'
 # workaround for ING not offering PSD2 conform two step authentication
 # ING only accepts one step authentication and only allows reading operations
 ING_BANK_IDENTIFIER = BankIdentifier(country_identifier='280', bank_code='50010517')
+# Consorsbank only accepts the confirmation of the Verification of Payee with
+# the TAN segment first, see approve_vop_response()
+CONSORSBANK_BANK_IDENTIFIER = BankIdentifier(country_identifier='280', bank_code='76030080')
 
 
 class FinTSOperations(Enum):
@@ -1526,6 +1529,21 @@ class FinTS3PinTanClient(FinTS3Client):
                             resp.code == '3955',
                             hivpp,
                         )
+
+                if hivpp is not None and hivpp.vop_id and not any(
+                    resp.code.startswith('0') and resp.code != '0025'
+                    for resp in response.responses(command_seg)
+                ):
+                    # Some banks, e.g. Consorsbank, only answer the check of
+                    # a matching payee ("0025 Keine Namensabweichung"): the
+                    # order is neither executed nor asked to be confirmed.
+                    # The checked order is sent for the execution, as after
+                    # a mismatch: it is not done yet
+                    return self.approve_vop_response(NeedVOPResponse(
+                        vop_result=hivpp,
+                        command_seg=command_seg,
+                        resume_method=resume_func,
+                    ))
             else:
                 response = dialog.send(command_seg)
 
@@ -1608,18 +1626,27 @@ class FinTS3PinTanClient(FinTS3Client):
         with self._get_dialog() as dialog:
             vop_seg = [HKVPA1(vop_id=challenge.vop_result.vop_id)]
             tan_seg = self._get_tan_segment(challenge.command_seg, '4')
-            segments = vop_seg + [challenge.command_seg, tan_seg]
+            if self.bank_identifier == CONSORSBANK_BANK_IDENTIFIER:
+                # Consorsbank aborts the dialog for the order of the
+                # specification (9800, "9110 Unbekannter Aufbau der
+                # Kundennachricht") and only accepts the TAN segment first
+                segments = [tan_seg] + vop_seg + [challenge.command_seg]
+            else:
+                segments = vop_seg + [challenge.command_seg, tan_seg]
             response = dialog.send(*segments)
             self._raise_if_order_rejected(response)
 
-            for resp in response.responses(tan_seg):
-                if resp.code in ('0030', '3955'):
+            # Consorsbank asks for the TAN in its answer to the order (0030
+            # followed by 3955), not to the TAN segment
+            for seg in (tan_seg, challenge.command_seg):
+                codes = [resp.code for resp in response.responses(seg)]
+                if '0030' in codes or '3955' in codes:
                     return NeedTANResponse(
                         challenge.command_seg,
                         response.find_segment_first('HITAN'),
                         challenge.resume_method,
                         self.is_challenge_structured(),
-                        resp.code == '3955',
+                        '3955' in codes,
                         challenge.vop_result,
                     )
 
@@ -1646,7 +1673,12 @@ class FinTS3PinTanClient(FinTS3Client):
                 self._pending_tan = tan
 
             vop_seg = []
-            if challenge.vop_result and VoPResult.from_hivpp(challenge.vop_result).is_match:
+            if (
+                challenge.vop_result
+                and VoPResult.from_hivpp(challenge.vop_result).is_match
+                # Consorsbank got it with the order, in approve_vop_response()
+                and self.bank_identifier != CONSORSBANK_BANK_IDENTIFIER
+            ):
                 vop_seg = [HKVPA1(vop_id=challenge.vop_result.vop_id)]
             segments = vop_seg + [tan_seg]
             response = dialog.send(*segments)
