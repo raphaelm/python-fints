@@ -1531,6 +1531,21 @@ class FinTS3PinTanClient(FinTS3Client):
             resume_func = getattr(self, challenge.resume_method)
             return resume_func(challenge.command_seg, response)
 
+    @staticmethod
+    def _decoupled_pending(response, tan_seg):
+        """Return whether the answer to the status poll of a decoupled
+        confirmation says it is still pending (3956).
+
+        Some banks, e.g. Atruvia, answer the poll without a HITAN segment: with
+        3956 while it is pending and directly with the data once confirmed. The
+        code is looked for in the answer to the TAN segment and to the whole
+        message, as taking a pending confirmation for a confirmed one would
+        return no data as if there were none."""
+        responses = list(response.responses(tan_seg))
+        for segment in response.find_segments('HIRMG'):
+            responses += segment.responses
+        return any(resp.code == '3956' for resp in responses)
+
     def send_tan(self, challenge: NeedTANResponse, tan: str):
         """
         Sends a TAN to confirm a pending operation.
@@ -1556,22 +1571,15 @@ class FinTS3PinTanClient(FinTS3Client):
             segments = vop_seg + [tan_seg]
             response = dialog.send(*segments)
 
-            if challenge.decoupled:
-                # TAN process = S
-                status_segment = response.find_segment_first('HITAN')
-                if not status_segment:
-                    raise FinTSClientError(
-                        "No TAN status received."
-                    )
-                for resp in response.responses(tan_seg):
-                    if resp.code == '3956':
-                        return NeedTANResponse(
-                            challenge.command_seg,
-                            challenge.tan_request,
-                            challenge.resume_method,
-                            challenge.tan_request_structured,
-                            challenge.decoupled,
-                        )
+            if challenge.decoupled and self._decoupled_pending(response, tan_seg):
+                # TAN process = S, not confirmed yet
+                return NeedTANResponse(
+                    challenge.command_seg,
+                    challenge.tan_request,
+                    challenge.resume_method,
+                    challenge.tan_request_structured,
+                    challenge.decoupled,
+                )
 
             resume_func = getattr(self, challenge.resume_method)
             return resume_func(challenge.command_seg, response)
