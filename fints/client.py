@@ -472,8 +472,20 @@ class FinTS3Client:
                 "response processor can only be continued by the client object which started it."
             )
 
-        for resp in response.response_segments(command_seg, *fetch['args'], **fetch['kwargs']):
-            fetch['responses'].append(resp)
+        segments = list(response.response_segments(command_seg, *fetch['args'], **fetch['kwargs']))
+        if not segments:
+            # Without an answer to the command, the errors of the bank say
+            # why, e.g. "9941 TAN ungültig": no data is not an empty result
+            errors = [
+                resp for seg in response.find_segments('HIRMS') for resp in seg.responses
+                if resp.code.startswith('9')
+            ]
+            if errors:
+                dialog.touchdown_fetch = None
+                raise FinTSClientError('; '.join(
+                    '{} {}'.format(resp.code, resp.text) for resp in errors
+                ))
+        fetch['responses'].extend(segments)
 
         touchdown = None
         for response in response.responses(command_seg, '3040'):
