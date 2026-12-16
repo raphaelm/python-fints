@@ -1,5 +1,6 @@
 from fints.client import FinTS3PinTanClient, TransactionResponse, NeedTANResponse, ResponseStatus, NeedRetryResponse
-from fints.exceptions import FinTSClientPINError, FinTSClientTemporaryAuthError
+from fints.exceptions import FinTSClientPINError, FinTSClientTemporaryAuthError, FinTSSCARequiredError
+from datetime import date
 from decimal import Decimal
 import pytest
 
@@ -27,6 +28,93 @@ def test_get_information(fints_client):
         information = fints_client.get_information()
 
     assert information["bank"]["name"] == 'Test Bank'
+
+
+def test_sca_required(fints_server):
+    """A 9075 response to a command raises FinTSSCARequiredError, also for a
+    client that never called get_tan_media()"""
+    client = FinTS3PinTanClient(
+        '12345678',
+        'test-sca',
+        '1234',
+        fints_server,
+        product_id="TEST-123", product_version="1.2.3",
+    )
+    with pytest.raises(FinTSSCARequiredError):
+        with client:
+            accounts = client.get_sepa_accounts()
+            client.get_transactions(accounts[0], date(2026, 10, 1), date(2026, 10, 2))
+
+
+def test_sca_required_retry_with_tan_segment(fints_server):
+    """A command the bank rejects without a TAN segment (9075), though its
+    parameters announce none is needed, is sent again with one, for the bank to
+    ask for the confirmation. The next ones get one right away, also after
+    restoring the client data."""
+    client = FinTS3PinTanClient(
+        '12345678',
+        'test-sca-tan',
+        '1234',
+        fints_server,
+        product_id="TEST-123", product_version="1.2.3",
+    )
+    with client:
+        accounts = client.get_sepa_accounts()
+        response = client.get_transactions(accounts[0], date(2026, 10, 1), date(2026, 10, 2))
+    assert isinstance(response, NeedTANResponse)
+    assert client.tan_segment_types == {'HKKAZ'}
+
+    restored = FinTS3PinTanClient(
+        '12345678',
+        'test-sca-tan',
+        '1234',
+        fints_server,
+        product_id="TEST-123", product_version="1.2.3",
+        from_data=client.deconstruct(),
+    )
+    assert restored.tan_segment_types == {'HKKAZ'}
+    sent = []
+    send = restored.connection.send
+
+    def capture(message):
+        sent.append(message.render_bytes())
+        return send(message)
+
+    restored.connection.send = capture
+    with restored:
+        accounts = restored.get_sepa_accounts()
+        response = restored.get_transactions(accounts[0], date(2026, 10, 1), date(2026, 10, 2))
+    assert isinstance(response, NeedTANResponse)
+    hkkaz = [message for message in sent if b"'HKKAZ:" in message]
+    assert len(hkkaz) == 1
+    assert b"'HKTAN:" in hkkaz[0]
+
+
+def test_sca_required_one_step(fints_server):
+    """The one step method has no TAN segment to send the command again with"""
+    client = FinTS3PinTanClient(
+        '12345678',
+        'test-sca-tan',
+        '1234',
+        fints_server,
+        product_id="TEST-123", product_version="1.2.3",
+    )
+    sent = []
+    send = client.connection.send
+
+    def capture(message):
+        sent.append(message.render_bytes())
+        return send(message)
+
+    client.connection.send = capture
+    with pytest.raises(FinTSSCARequiredError):
+        with client:
+            accounts = client.get_sepa_accounts()
+            # The test bank only offers two step methods
+            client.selected_security_function = '999'
+            client.get_transactions(accounts[0], date(2026, 10, 1), date(2026, 10, 2))
+    assert len([message for message in sent if b"'HKKAZ:" in message]) == 1
+    assert not client.tan_segment_types
 
 
 def test_pin_wrong(fints_server):
