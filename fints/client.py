@@ -1580,6 +1580,16 @@ class FinTS3PinTanClient(FinTS3Client):
         if response.code == '3920' and not self.bank_identifier == ING_BANK_IDENTIFIER:
             self.allowed_security_functions = list(response.parameters)
             if self.selected_security_function is None or not self.selected_security_function in self.allowed_security_functions:
+                if self._standing_dialog:
+                    # The method cannot be changed in the standing dialog,
+                    # which is signed with it: say so instead of failing
+                    # with "Authentication data wrong?"
+                    raise FinTSClientError(
+                        "The bank does not allow the selected TAN method {} for the user, it allows: {}. "
+                        "Select one of them before the dialog.".format(
+                            self.selected_security_function, ', '.join(self.allowed_security_functions)
+                        )
+                    )
                 # Select the first available twostep security_function that we support
                 for security_function, parameter in self.get_tan_mechanisms().items():
                     if security_function == '999':
