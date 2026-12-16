@@ -18,6 +18,11 @@ class FinTSSCARequiredError(FinTSClientError):
     pass
 
 
+class FinTSDialogAbortedError(FinTSClientError):
+    """The bank aborted the dialog (9800), e.g. after rejecting a TAN"""
+    pass
+
+
 class FinTSDialogError(FinTSError):
     pass
 

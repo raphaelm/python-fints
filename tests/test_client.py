@@ -227,3 +227,52 @@ def test_get_transactions(fints_client):
 
         assert len(transactions) == 3
         assert transactions[0].data['amount'].amount == Decimal('182.34')
+
+
+def _poll_decoupled(mocker, segment_codes=(), message_codes=()):
+    """Poll a decoupled confirmation at a bank which answers without HITAN"""
+    from types import SimpleNamespace
+
+    client = FinTS3PinTanClient(
+        '12345678', 'test1', '1234', 'https://fints.example.com/',
+        product_id="TEST-123", product_version="1.2.3",
+    )
+    response = SimpleNamespace(
+        responses=lambda seg: [SimpleNamespace(code=c) for c in segment_codes],
+        find_segments=lambda query: [
+            SimpleNamespace(responses=[SimpleNamespace(code=c) for c in message_codes])
+        ],
+        find_segment_first=lambda query: None,
+    )
+    dialog = mocker.MagicMock()
+    dialog.__enter__.return_value.send.return_value = response
+    mocker.patch.object(client, '_get_dialog', return_value=dialog)
+    mocker.patch.object(client, '_get_tan_segment', return_value='HKTAN')
+    client._continue_fetch = mocker.Mock(return_value='transactions')
+    challenge = mocker.Mock(
+        decoupled=True, command_seg='HKKAZ', tan_request='HITAN',
+        resume_method='_continue_fetch', tan_request_structured=False,
+        vop_result=None,
+    )
+    mocker.patch('fints.client.NeedTANResponse._parse_tan_challenge')
+    return client, client.send_tan(challenge, '')
+
+
+@pytest.mark.parametrize('codes', [
+    {'segment_codes': ['3956']},
+    {'message_codes': ['3956']},
+])
+def test_decoupled_pending_without_hitan(mocker, codes):
+    """Some banks, e.g. Atruvia, answer a pending decoupled confirmation only
+    with 3956, without HITAN"""
+    client, result = _poll_decoupled(mocker, **codes)
+    assert isinstance(result, NeedTANResponse)
+    assert result.decoupled
+    client._continue_fetch.assert_not_called()
+
+
+def test_decoupled_confirmed_without_hitan(mocker):
+    """Once confirmed, those banks answer with the data, without HITAN"""
+    client, result = _poll_decoupled(mocker, segment_codes=['0020'])
+    assert result == 'transactions'
+    client._continue_fetch.assert_called_once()

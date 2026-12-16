@@ -1531,6 +1531,45 @@ class FinTS3PinTanClient(FinTS3Client):
             resume_func = getattr(self, challenge.resume_method)
             return resume_func(challenge.command_seg, response)
 
+    @staticmethod
+    def _decoupled_pending(response, tan_seg):
+        """Return whether the answer to the status poll of a decoupled
+        confirmation says it is still pending (3956).
+
+        Some banks, e.g. Atruvia, answer the poll without a HITAN segment: with
+        3956 while it is pending and directly with the data once confirmed. The
+        code is looked for in the answer to the TAN segment and to the whole
+        message, as taking a pending confirmation for a confirmed one would
+        return no data as if there were none."""
+        responses = list(response.responses(tan_seg))
+        for segment in response.find_segments('HIRMG'):
+            responses += segment.responses
+        return any(resp.code == '3956' for resp in responses)
+
+    @staticmethod
+    def _raise_if_dialog_aborted(dialog, response, tan_seg):
+        """Raise if the bank aborted the dialog in its answer to a TAN.
+
+        Some banks, e.g. Atruvia, reject a wrong TAN (9941) and abort the
+        dialog (9800) at once. Nothing can be continued in it then: the
+        result would only be the error of the next command, e.g. a missing
+        dialog context. A rejected TAN without an aborted dialog is returned
+        as before, with the status of the response."""
+        messages = [resp for seg in response.find_segments('HIRMG') for resp in seg.responses]
+        if not any(resp.code == '9800' for resp in messages):
+            return
+        dialog.open = False
+        errors = [
+            resp for resp in list(response.responses(tan_seg)) + messages
+            if resp.code.startswith('9')
+        ]
+        # The specific errors first, e.g. "9941 TAN ungültig", the general
+        # ones only without them
+        specific = [resp for resp in errors if resp.code not in ('9050', '9800')]
+        raise FinTSDialogAbortedError('; '.join(
+            '{} {}'.format(resp.code, resp.text) for resp in (specific or errors)
+        ))
+
     def send_tan(self, challenge: NeedTANResponse, tan: str):
         """
         Sends a TAN to confirm a pending operation.
@@ -1555,23 +1594,17 @@ class FinTS3PinTanClient(FinTS3Client):
                 vop_seg = [HKVPA1(vop_id=challenge.vop_result.vop_id)]
             segments = vop_seg + [tan_seg]
             response = dialog.send(*segments)
+            self._raise_if_dialog_aborted(dialog, response, tan_seg)
 
-            if challenge.decoupled:
-                # TAN process = S
-                status_segment = response.find_segment_first('HITAN')
-                if not status_segment:
-                    raise FinTSClientError(
-                        "No TAN status received."
-                    )
-                for resp in response.responses(tan_seg):
-                    if resp.code == '3956':
-                        return NeedTANResponse(
-                            challenge.command_seg,
-                            challenge.tan_request,
-                            challenge.resume_method,
-                            challenge.tan_request_structured,
-                            challenge.decoupled,
-                        )
+            if challenge.decoupled and self._decoupled_pending(response, tan_seg):
+                # TAN process = S, not confirmed yet
+                return NeedTANResponse(
+                    challenge.command_seg,
+                    challenge.tan_request,
+                    challenge.resume_method,
+                    challenge.tan_request_structured,
+                    challenge.decoupled,
+                )
 
             resume_func = getattr(self, challenge.resume_method)
             return resume_func(challenge.command_seg, response)
@@ -1608,6 +1641,9 @@ class FinTS3PinTanClient(FinTS3Client):
             # Fail-safe block all further attempts with this PIN
             if self.pin:
                 self.pin.block()
+            # Nothing can be sent with the blocked PIN, not even the end of
+            # the dialog, which would hide this error with its own
+            dialog.open = False
             raise FinTSClientPINError("Error during dialog initialization, PIN wrong?")
 
         if response.code == '3938':
@@ -1616,6 +1652,9 @@ class FinTS3PinTanClient(FinTS3Client):
             # one chance to get it right, let's rather error iout.
             if self.pin:
                 self.pin.block()
+            # Nothing can be sent with the blocked PIN, not even the end of
+            # the dialog, which would hide this error with its own
+            dialog.open = False
             raise FinTSClientTemporaryAuthError("Account is temporarily locked.")
 
         if response.code == '9075':
