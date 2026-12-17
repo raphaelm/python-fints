@@ -1,5 +1,6 @@
 import datetime
 import logging
+import time
 from abc import ABCMeta, abstractmethod
 from base64 import b64decode
 from collections import OrderedDict
@@ -28,7 +29,7 @@ from .security import (
     PinTanTwoStepAuthenticationMechanism,
 )
 from .segments.accounts import HISPA1, HKSPA1
-from .segments.auth import HIPINS1, HKTAB4, HKTAB5, HKTAN2, HKTAN3, HKTAN5, HKTAN6, HKTAN7, HIVPPS1, HIVPP1, PSRD1, HKVPA1
+from .segments.auth import HIPINS1, HKTAB4, HKTAB5, HKTAN2, HKTAN3, HKTAN5, HKTAN6, HKTAN7, HIVPPS1, HIVPP1, PSRD1, HKVPA1, HKVPP1
 from .segments.bank import HIBPA3, HIUPA4, HKKOM4
 from .segments.debit import (
     HKDBS1, HKDBS2, HKDMB1, HKDMC1, HKDME1, HKDME2,
@@ -41,6 +42,7 @@ from .segments.saldo import HKSAL5, HKSAL6, HKSAL7
 from .segments.statement import DKKKU2, HKKAZ5, HKKAZ6, HKKAZ7, HKCAZ1, HKKAU2, HKKAU1, HKEKA3, HKEKA4, HKEKA5
 from .segments.transfer import HKCCM1, HKCCS1, HKIPZ1, HKIPM1
 from .types import SegmentSequence
+from .vop import VoPResult
 from .utils import (
     MT535_Miniparser, Password, SubclassesMixin,
     compress_datablob, decompress_datablob, mt940_to_array,
@@ -55,6 +57,9 @@ DATA_BLOB_MAGIC_RETRY = b'python-fints_RETRY_DATABLOB'
 # workaround for ING not offering PSD2 conform two step authentication
 # ING only accepts one step authentication and only allows reading operations
 ING_BANK_IDENTIFIER = BankIdentifier(country_identifier='280', bank_code='50010517')
+# Consorsbank only accepts the confirmation of the Verification of Payee with
+# the TAN segment first, see approve_vop_response()
+CONSORSBANK_BANK_IDENTIFIER = BankIdentifier(country_identifier='280', bank_code='76030080')
 
 
 class FinTSOperations(Enum):
@@ -1119,6 +1124,12 @@ class NeedVOPResponse(NeedRetryResponse):
     def __repr__(self):
         return '<o.__class__.__name__(vop_result={o.vop_result!r})>'.format(o=self)
 
+    @property
+    def result(self):
+        """The :class:`~fints.vop.VoPResult` of the check, with the result per
+        transfer for a batch"""
+        return VoPResult.from_hivpp(self.vop_result)
+
     @classmethod
     def _from_data_v1(cls, data):
         if data["version"] == 1:
@@ -1432,7 +1443,9 @@ class FinTS3PinTanClient(FinTS3Client):
                             resp.code == '3955',
                         )
                     if resp.code.startswith('9'):
-                        raise Exception("Error response: {!r}".format(response))
+                        # E.g. "9955 TAN-Medium unbekannt": the bank's text, not
+                        # a bare exception with the whole message
+                        self._raise_if_order_rejected(response)
             else:
                 response = dialog.send(command_seg)
 
@@ -1457,7 +1470,6 @@ class FinTS3PinTanClient(FinTS3Client):
         vop_seg = []
         vop_standard = self._find_vop_format_for_segment(command_seg)
         if vop_standard:
-            from .segments.auth import HKVPP1
             vop_seg = [HKVPP1(supported_reports=PSRD1(psrd=[vop_standard]))]
 
         with dialog:
@@ -1466,18 +1478,44 @@ class FinTS3PinTanClient(FinTS3Client):
                 segments = vop_seg + [command_seg, tan_seg]
 
                 response = dialog.send(*segments)
+                self._raise_if_order_rejected(response)
 
                 if vop_standard:
                     hivpp = response.find_segment_first(HIVPP1, throw=True)
+                    # Only a bank which gives a polling id is asked again
+                    polled = bool(hivpp.polling_id) and self._vop_pending(hivpp)
+                    if polled:
+                        hivpp = self._poll_vop_result(dialog, hivpp, response, vop_standard)
 
-                    vop_result = hivpp.vop_single_result
-                     # Not Applicable, No Match, Close Match, or exact match but still requires confirmation
-                    if vop_result.result in ('RVNA', 'RVNM', 'RVMC')  or (vop_result.result == 'RCVC' and '3945' in [res.code for res in response.responses(tan_seg)]): 
+                    # For a single transfer in the segment, for a batch in
+                    # the payment status report (pain.002)
+                    vop_result = VoPResult.from_hivpp(hivpp)
+                    # Anything but a full match is confirmed by the user: not
+                    # applicable, no match, close match, or a result unknown
+                    # to the client; without a result the bank asks for the
+                    # TAN as without VoP. A full match which still requires the
+                    # confirmation: 3945 (release only with the confirmation
+                    # of the VoP) in the first answer belongs to the check,
+                    # which the bank had not done yet if it was polled: the
+                    # polled match is confirmed with the execution of the
+                    # checked order below
+                    if (vop_result.result and not vop_result.is_match) or (
+                        not polled
+                        and '3945' in [res.code for res in response.responses(tan_seg)]
+                    ):
                         return NeedVOPResponse(
                             vop_result=hivpp,
                             command_seg=command_seg,
                             resume_method=resume_func,
                         )
+                    if polled:
+                        # The answer to a poll asks for no TAN: the checked
+                        # order is sent for the execution, as after a mismatch
+                        return self.approve_vop_response(NeedVOPResponse(
+                            vop_result=hivpp,
+                            command_seg=command_seg,
+                            resume_method=resume_func,
+                        ))
                 else:
                     hivpp = None
 
@@ -1491,12 +1529,86 @@ class FinTS3PinTanClient(FinTS3Client):
                             resp.code == '3955',
                             hivpp,
                         )
-                    if resp.code.startswith('9'):
-                        raise Exception("Error response: {!r}".format(response))
+
+                if hivpp is not None and hivpp.vop_id and not any(
+                    resp.code.startswith('0') and resp.code != '0025'
+                    for resp in response.responses(command_seg)
+                ):
+                    # Some banks, e.g. Consorsbank, only answer the check of
+                    # a matching payee ("0025 Keine Namensabweichung"): the
+                    # order is neither executed nor asked to be confirmed.
+                    # The checked order is sent for the execution, as after
+                    # a mismatch: it is not done yet
+                    return self.approve_vop_response(NeedVOPResponse(
+                        vop_result=hivpp,
+                        command_seg=command_seg,
+                        resume_method=resume_func,
+                    ))
             else:
                 response = dialog.send(command_seg)
 
             return resume_func(command_seg, response)
+
+    #: Seconds to wait before polling the result of the Verification of
+    #: Payee, if the bank does not say
+    vop_poll_wait = 2
+    #: Polls of the result of the Verification of Payee before giving up
+    vop_max_polls = 15
+
+    @staticmethod
+    def _vop_pending(hivpp):
+        """Return whether the bank has no result of the Verification of Payee
+        yet: none at all, or pending (PDNG)"""
+        if VoPResult.from_hivpp(hivpp).result == 'PDNG':
+            return True
+        single = hivpp.vop_single_result
+        return not (
+            hivpp.vop_id or hivpp.payment_status_report or (single is not None and single.result)
+        )
+
+    @staticmethod
+    def _touchdown(response):
+        """Return the touchdown point (Aufsetzpunkt, 3040) of an answer"""
+        for seg in response.find_segments(HIRMS2):
+            for resp in seg.responses:
+                if resp.code == '3040' and resp.parameters:
+                    return resp.parameters[0]
+        return None
+
+    def _poll_vop_result(self, dialog, hivpp, response, vop_standard):
+        """Poll the result of the Verification of Payee, which the bank has
+        not checked yet: with the polling id, after the time the bank asks to
+        wait. Return the HIVPP with the result."""
+        touchdown = self._touchdown(response)
+        for __ in range(self.vop_max_polls):
+            if not hivpp.polling_id:
+                break
+            time.sleep(hivpp.wait_for_seconds or self.vop_poll_wait)
+            response = dialog.send(HKVPP1(
+                supported_reports=PSRD1(psrd=[vop_standard]),
+                polling_id=hivpp.polling_id,
+                aufsetzpunkt=touchdown,
+            ))
+            self._raise_if_order_rejected(response)
+            hivpp = response.find_segment_first(HIVPP1) or hivpp
+            touchdown = self._touchdown(response) or touchdown
+            if not self._vop_pending(hivpp):
+                return hivpp
+        raise FinTSClientError("The bank sent no result of the Verification of Payee in time.")
+
+    @staticmethod
+    def _raise_if_order_rejected(response):
+        """Raise the errors (9xxx) of the bank in its answer to an order, with
+        its texts: those to the segments first, which say why, e.g. "9210
+        IBAN ungültig", then those to the whole message."""
+        errors = []
+        for seg in list(response.find_segments(HIRMS2)) + list(response.find_segments(HIRMG2)):
+            for resp in seg.responses:
+                error = '{} {}'.format(resp.code, resp.text)
+                if resp.code.startswith('9') and error not in errors:
+                    errors.append(error)
+        if errors:
+            raise FinTSClientError('; '.join(errors))
 
     def is_challenge_structured(self):
         param = self.get_tan_mechanisms()[self.get_current_tan_mechanism()]
@@ -1514,17 +1626,27 @@ class FinTS3PinTanClient(FinTS3Client):
         with self._get_dialog() as dialog:
             vop_seg = [HKVPA1(vop_id=challenge.vop_result.vop_id)]
             tan_seg = self._get_tan_segment(challenge.command_seg, '4')
-            segments = vop_seg + [challenge.command_seg, tan_seg]
+            if self.bank_identifier == CONSORSBANK_BANK_IDENTIFIER:
+                # Consorsbank aborts the dialog for the order of the
+                # specification (9800, "9110 Unbekannter Aufbau der
+                # Kundennachricht") and only accepts the TAN segment first
+                segments = [tan_seg] + vop_seg + [challenge.command_seg]
+            else:
+                segments = vop_seg + [challenge.command_seg, tan_seg]
             response = dialog.send(*segments)
+            self._raise_if_order_rejected(response)
 
-            for resp in response.responses(tan_seg):
-                if resp.code in ('0030', '3955'):
+            # Consorsbank asks for the TAN in its answer to the order (0030
+            # followed by 3955), not to the TAN segment
+            for seg in (tan_seg, challenge.command_seg):
+                codes = [resp.code for resp in response.responses(seg)]
+                if '0030' in codes or '3955' in codes:
                     return NeedTANResponse(
                         challenge.command_seg,
                         response.find_segment_first('HITAN'),
                         challenge.resume_method,
                         self.is_challenge_structured(),
-                        resp.code == '3955',
+                        '3955' in codes,
                         challenge.vop_result,
                     )
 
@@ -1551,7 +1673,12 @@ class FinTS3PinTanClient(FinTS3Client):
                 self._pending_tan = tan
 
             vop_seg = []
-            if challenge.vop_result and challenge.vop_result.vop_single_result.result == 'RCVC':
+            if (
+                challenge.vop_result
+                and VoPResult.from_hivpp(challenge.vop_result).is_match
+                # Consorsbank got it with the order, in approve_vop_response()
+                and self.bank_identifier != CONSORSBANK_BANK_IDENTIFIER
+            ):
                 vop_seg = [HKVPA1(vop_id=challenge.vop_result.vop_id)]
             segments = vop_seg + [tan_seg]
             response = dialog.send(*segments)
