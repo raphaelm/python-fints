@@ -268,3 +268,16 @@ def test_3920_keeps_explicitly_chosen_twostep(fints_client):
     fints_client._process_response(_ClosedDialog(), None, _response_3920('942', '962', '999'))
 
     assert fints_client.get_current_tan_mechanism() == '962'
+
+
+def test_3920_keeps_onestep_in_a_standing_dialog(fints_client):
+    # A dialog opened with '999', e.g. at a bank which only allows one-step: the method
+    # cannot be changed there, so 3920 must not try to
+    fints_client.fetch_tan_mechanisms()
+    fints_client.set_tan_mechanism('999')
+    fints_client._standing_dialog = _ClosedDialog()
+
+    for allowed in (('999',), ('942', '999')):
+        fints_client._process_response(_ClosedDialog(), None, _response_3920(*allowed))
+
+        assert fints_client.get_current_tan_mechanism() == '999'

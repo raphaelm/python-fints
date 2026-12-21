@@ -1581,7 +1581,9 @@ class FinTS3PinTanClient(FinTS3Client):
             self.allowed_security_functions = list(response.parameters)
             # '999' counts as "not chosen yet": fetch_tan_mechanisms() sets it as a placeholder, and some banks
             # (e.g. Commerzbank photoTAN) list '999' among the allowed functions next to a two-step one (#212).
-            if self.selected_security_function in (None, '999') or self.selected_security_function not in self.allowed_security_functions:
+            # In a standing dialog it is the method the dialog was opened with, which cannot be changed any more.
+            placeholder = self.selected_security_function == '999' and not self._standing_dialog
+            if placeholder or self.selected_security_function is None or self.selected_security_function not in self.allowed_security_functions:
                 # Select the first available twostep security_function that we support
                 for security_function, parameter in self.get_tan_mechanisms().items():
                     if security_function == '999':
