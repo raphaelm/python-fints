@@ -656,14 +656,20 @@ class FinTS3Client:
 
     def _get_balance(self, command_seg, response):
         for resp in response.response_segments(command_seg, 'HISAL'):
-            return resp.balance_booked.as_mt940_Balance()
+            balance_booked = getattr(resp, 'balance_booked', None)
+            if balance_booked is None:
+                # In robust mode a HISAL which can't be parsed is a generic
+                # segment, e.g. if the bank sends a balance without a date
+                logger.warning('The bank sent a balance that could not be read.')
+                return None
+            return balance_booked.as_mt940_Balance()
 
     def get_balance(self, account: SEPAAccount):
         """
         Fetches an accounts current balance.
 
         :param account: SEPA account to fetch the balance
-        :return: A mt940.models.Balance object
+        :return: A mt940.models.Balance object, or ``None`` if the bank sent no balance or one that can't be read
         """
 
         with self._get_dialog() as dialog:
