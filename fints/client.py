@@ -1149,13 +1149,16 @@ class NeedTANResponse(NeedRetryResponse):
     challenge_matrix = None  #: Matrix code challenge: tuple(mime_type, data)
     decoupled = None  #: Use decoupled process
     vop_result = None  #: VoP result
+    vop_approval_required = True  #: Whether a matching VoP result still has to be confirmed (HKVPA) along with the TAN
 
-    def __init__(self, command_seg, tan_request, resume_method=None, tan_request_structured=False, decoupled=False, vop_result=None):
+    def __init__(self, command_seg, tan_request, resume_method=None, tan_request_structured=False, decoupled=False, vop_result=None,
+                 vop_approval_required=True):
         self.command_seg = command_seg
         self.tan_request = tan_request
         self.tan_request_structured = tan_request_structured
         self.decoupled = decoupled
         self.vop_result = vop_result
+        self.vop_approval_required = vop_approval_required
         if hasattr(resume_method, '__func__'):
             self.resume_method = resume_method.__func__.__name__
         else:
@@ -1438,6 +1441,27 @@ class FinTS3PinTanClient(FinTS3Client):
 
             return resume_func(command_seg, response)
         
+    @staticmethod
+    def _is_order_answered_without_vop(response, command_seg, tan_seg):
+        """
+        Whether the bank answered an order (accepted, rejected, or asked for a TAN) without returning a VoP result (HIVPP).
+
+        The bank may skip the check and execute the order right away, or it may reject the order. Treating this as
+        "no response" would hide the outcome, and an order that was executed might be sent again.
+        """
+        codes = [resp.code for seg in response.find_segments((HIRMG2, HIRMS2)) for resp in seg.responses]
+        if '3945' in codes:
+            return False
+        return (
+            any(code.startswith('9') for code in codes)
+            or any(resp.code in ('0030', '3955') for resp in response.responses(tan_seg))
+            # 0025 is only the result of the check, 0030 asks for a TAN: Neither says that the order was accepted
+            or any(
+                resp.code.startswith('0') and resp.code not in ('0025', '0030')
+                for resp in response.responses(command_seg)
+            )
+        )
+
     def _send_pay_with_possible_retry(self, dialog, command_seg, resume_func):
         """
         This adds VoP under the assumption that TAN will be sent,
@@ -1453,6 +1477,9 @@ class FinTS3PinTanClient(FinTS3Client):
         - 'RVNM' - no match, no extra info seen
         - 'RVNA' - check not available, reason in single_vop_result.na_reason
         - 'PDNG' - pending, seems related to something not implemented right now.
+
+        If the bank answers with 3091, it does not want a confirmation (HKVPA), regardless of the result: The order has
+        either been executed already or only needs the TAN.
         """
         vop_seg = []
         vop_standard = self._find_vop_format_for_segment(command_seg)
@@ -1467,19 +1494,28 @@ class FinTS3PinTanClient(FinTS3Client):
 
                 response = dialog.send(*segments)
 
-                if vop_standard:
-                    hivpp = response.find_segment_first(HIVPP1, throw=True)
+                hivpp = None
+                approval_required = True
 
-                    vop_result = hivpp.vop_single_result
-                     # Not Applicable, No Match, Close Match, or exact match but still requires confirmation
-                    if vop_result.result in ('RVNA', 'RVNM', 'RVMC')  or (vop_result.result == 'RCVC' and '3945' in [res.code for res in response.responses(tan_seg)]): 
+                if vop_standard:
+                    hivpp = response.find_segment_first(
+                        HIVPP1, throw=not self._is_order_answered_without_vop(response, command_seg, tan_seg)
+                    )
+
+                if hivpp:
+                    tan_rejected = any(response.responses(tan_seg, '3945'))
+                    approval_required = tan_rejected or not any(
+                        resp.code == '3091' for seg in response.find_segments(HIRMS2) for resp in seg.responses
+                    )
+
+                    result = hivpp.vop_single_result.result
+                    # Not Applicable, No Match, Close Match, or exact match but still requires confirmation
+                    if (result in ('RVNA', 'RVNM', 'RVMC') and approval_required) or (result == 'RCVC' and tan_rejected):
                         return NeedVOPResponse(
                             vop_result=hivpp,
                             command_seg=command_seg,
                             resume_method=resume_func,
                         )
-                else:
-                    hivpp = None
 
                 for resp in response.responses(tan_seg):
                     if resp.code in ('0030', '3955'):
@@ -1490,6 +1526,7 @@ class FinTS3PinTanClient(FinTS3Client):
                             self.is_challenge_structured(),
                             resp.code == '3955',
                             hivpp,
+                            approval_required,
                         )
                     if resp.code.startswith('9'):
                         raise Exception("Error response: {!r}".format(response))
@@ -1551,7 +1588,11 @@ class FinTS3PinTanClient(FinTS3Client):
                 self._pending_tan = tan
 
             vop_seg = []
-            if challenge.vop_result and challenge.vop_result.vop_single_result.result == 'RCVC':
+            if (
+                challenge.vop_result
+                and challenge.vop_approval_required
+                and challenge.vop_result.vop_single_result.result == 'RCVC'
+            ):
                 vop_seg = [HKVPA1(vop_id=challenge.vop_result.vop_id)]
             segments = vop_seg + [tan_seg]
             response = dialog.send(*segments)

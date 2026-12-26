@@ -95,6 +95,9 @@ Full example
                     print("Reason:", res.vop_result.vop_single_result.na_reason)
                 elif res.vop_result.vop_single_result.result == "PDNG":
                     print("Payee name could not be verified (pending state, can't be handled by this library)")
+                if res.vop_result.manual_authorization_notice:
+                    # The bank's notice must be shown to the user
+                    print(res.vop_result.manual_authorization_notice)
                 print("Do you want to continue? Your bank will not be liable if the money ends up in the wrong place.")
                 input('Please press enter to confirm or Ctrl+C to cancel')
                 res = client.approve_vop_response(res)
