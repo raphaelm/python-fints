@@ -2,7 +2,7 @@
 import pytest
 
 from fints.client import (
-    FinTS3PinTanClient, NeedTANResponse, NeedVOPResponse, ResponseStatus, TransactionResponse,
+    FinTS3PinTanClient, NeedRetryResponse, NeedTANResponse, NeedVOPResponse, ResponseStatus, TransactionResponse,
 )
 from fints.exceptions import FinTSNoResponseError
 from fints.formals import Response
@@ -129,3 +129,48 @@ def test_approval_is_still_requested(transfer, vop_result, codes):
     assert isinstance(challenge, NeedVOPResponse)
     assert isinstance(client.approve_vop_response(challenge), NeedTANResponse)
     assert dialog.sent[1] == ['HKVPA', 'HKCCS', 'HKTAN']
+
+
+@pytest.mark.parametrize('vop_code, confirmation', [
+    ('3091', ['HKTAN']),
+    ('0025', ['HKVPA', 'HKTAN']),
+])
+def test_stored_tan_response_continues_the_same_way(transfer, vop_code, confirmation):
+    client, dialog, send = transfer(
+        ({'HKVPP': [vop_code], 'HKTAN': ['3955']}, 'RCVC', True),
+        ({'HKTAN': ['3956']}, None, True),
+    )
+    restored = NeedRetryResponse.from_data(send().get_data())
+    assert restored.decoupled is True
+    assert restored.vop_result.vop_id == b'VOP1'
+    assert restored.vop_result.vop_single_result.result == 'RCVC'
+
+    pending = client.send_tan(restored, '')
+    assert isinstance(pending, NeedTANResponse)
+    assert dialog.sent[1] == confirmation
+
+
+def test_stored_init_tan_response_stays_decoupled():
+    challenge = NeedTANResponse(
+        None, HITAN7(tan_process='4', task_reference='ref', challenge='c'), '_continue_dialog_initialization',
+        decoupled=True,
+    )
+    restored = NeedRetryResponse.from_data(challenge.get_data())
+    assert restored.command_seg is None
+    assert restored.decoupled is True
+    assert restored.vop_result is None
+
+
+def test_tan_response_stored_by_older_version_can_be_restored():
+    challenge = NeedTANResponse(
+        HKCCS1(sepa_descriptor='d', sepa_pain_message=b'x'),
+        HITAN7(tan_process='4', task_reference='ref', challenge='c'), '_continue_sepa_transfer',
+    )
+    from fints.client import DATA_BLOB_MAGIC_RETRY
+    from fints.utils import compress_datablob, decompress_datablob
+    _, data = decompress_datablob(DATA_BLOB_MAGIC_RETRY, challenge.get_data())
+    for key in ('decoupled', 'vop_approval_required'):
+        del data[key]
+    restored = NeedRetryResponse.from_data(compress_datablob(DATA_BLOB_MAGIC_RETRY, 1, data))
+    assert restored.decoupled is False
+    assert restored.vop_result is None

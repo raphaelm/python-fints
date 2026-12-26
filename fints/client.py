@@ -1171,12 +1171,23 @@ class NeedTANResponse(NeedRetryResponse):
     @classmethod
     def _from_data_v1(cls, data):
         if data["version"] == 1:
+            segs = SegmentSequence(data['segments_bin']).segments
             if "init_tan" in data:
-                segs = SegmentSequence(data['segments_bin']).segments
-                return cls(None, segs[0], data['resume_method'], data['tan_request_structured'])
+                command_seg, tan_request = None, segs[0]
             else:
-                segs = SegmentSequence(data['segments_bin']).segments
-                return cls(segs[0], segs[1], data['resume_method'], data['tan_request_structured'])
+                command_seg, tan_request = segs[0], segs[1]
+
+            # The following keys are missing in data stored by versions up to 5.0.1
+            vop_result = SegmentSequence(data['vop_result_bin']).segments[0] if data.get('vop_result_bin') else None
+            return cls(
+                command_seg,
+                tan_request,
+                data['resume_method'],
+                data['tan_request_structured'],
+                decoupled=data.get('decoupled', False),
+                vop_result=vop_result,
+                vop_approval_required=data.get('vop_approval_required', True),
+            )
 
         raise Exception("Wrong blob data version")
 
@@ -1202,6 +1213,10 @@ class NeedTANResponse(NeedRetryResponse):
                 "resume_method": self.resume_method,
                 "tan_request_structured": self.tan_request_structured,
             }
+        data["decoupled"] = self.decoupled
+        data["vop_approval_required"] = self.vop_approval_required
+        if self.vop_result:
+            data["vop_result_bin"] = SegmentSequence([self.vop_result]).render_bytes()
         return compress_datablob(DATA_BLOB_MAGIC_RETRY, 1, data)
 
     def _parse_tan_challenge(self):
