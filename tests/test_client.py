@@ -412,6 +412,37 @@ def test_change_standing_order_custom_pain(fints_client):
         assert res.responses[0].text == 'SEPA-Dauerauftrag ORDER2 geändert 30.00 20250215:M:3:15:20270431'
 
 
+def test_change_standing_order_invalid_value_is_not_sent(fints_client, monkeypatch):
+    from sepaxml import SepaTransfer
+
+    with fints_client:
+        accounts = fints_client.get_sepa_accounts()
+        order = fints_client.get_standing_orders(accounts[0])[0]
+
+        sepa = SepaTransfer({'name': 'Test Sender', 'IBAN': accounts[0].iban, 'BIC': accounts[0].bic,
+                             'batch': False, 'currency': 'EUR'}, 'pain.001.001.03')
+        sepa.add_payment({'name': 'Test Receiver', 'IBAN': 'DE111234567800000002', 'amount': 123,
+                          'execution_date': datetime.date(1999, 1, 1), 'description': 'Test standing order'})
+        order.sepa_pain_message = sepa.export()
+
+        sent = []
+        original = fints_client._send_pay_with_possible_retry
+
+        def send(dialog, command_seg, resume_func):
+            sent.append(command_seg)
+            return original(dialog, command_seg, resume_func)
+
+        monkeypatch.setattr(fints_client, '_send_pay_with_possible_retry', send)
+
+        with pytest.raises(ValueError):
+            fints_client.simple_change_standing_order(accounts[0], order, reason='x' * 200)
+        assert sent == []
+
+        res = fints_client.simple_change_standing_order(accounts[0], order, reason='x' * 140)
+        assert res.status == ResponseStatus.SUCCESS
+        assert len(sent) == 1
+
+
 def test_change_standing_order_remove_last_execution_date(fints_client):
     with fints_client:
         accounts = fints_client.get_sepa_accounts()

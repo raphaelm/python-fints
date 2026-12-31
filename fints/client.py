@@ -978,11 +978,14 @@ class FinTS3Client:
         Only the given values are changed, all values that are ``None`` are kept. The SEPA pain message of the
         standing order is changed accordingly, keeping its schema (see ``modify_sepa_transfer_pain``).
         Which values may be changed is decided by the bank.
+        If both the recipient name and the IBAN differ from the existing ones, the remaining data of the old recipient
+        (e.g. the address) is removed.
 
         :param account: SEPAAccount the standing order belongs to.
         :param standing_order: HICDB object of the standing order, as returned by ``get_standing_orders``.
         :param amount: New amount as a ``Decimal``
-        :param reason: New transfer reason
+        :param reason: New transfer reason. Replaces the whole remittance information, including multiple reason
+            lines and structured references. An empty string removes the reason, but keeps structured references.
         :param recipient_name: New recipient name
         :param iban: New recipient IBAN. If no ``bic`` is given, an existing recipient BIC is removed.
         :param bic: New recipient BIC
@@ -1000,6 +1003,7 @@ class FinTS3Client:
         :return: Returns either a NeedRetryResponse or NeedVOPResponse or TransactionResponse
             (with data['task_id'] and data['task_id_old'] set, if available). Banks may process the change
             asynchronously, so it can take a while until it is visible in ``get_standing_orders``.
+        :raises ValueError: If a new value makes the pain message invalid. Nothing is sent to the bank in this case.
         """
         details = standing_order.standing_order_details
         if remove_last_execution_date:
