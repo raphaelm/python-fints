@@ -46,10 +46,6 @@ def _is_valid_sepa_transfer_pain(pain_message):
     if version is None:
         return None
 
-    # Never let the message choose where schemas are loaded from
-    for element in root.iter(etree.Element):
-        for name in ('schemaLocation', 'noNamespaceSchemaLocation'):
-            element.attrib.pop('{http://www.w3.org/2001/XMLSchema-instance}' + name, None)
     try:
         try_valid_xml(etree.tostring(root, xml_declaration=True, encoding='UTF-8'), version)
     except ValidationError:

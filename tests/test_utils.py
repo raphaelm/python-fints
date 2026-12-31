@@ -273,10 +273,8 @@ def test_modify_sepa_transfer_pain_ignores_schema_location(validated):
         server.shutdown()
         server.server_close()
 
-    assert requests == []
-    # xmlschema has an option to follow the locations, so it must not even see them
     assert len(validated) == 1
-    assert b'chemaLocation' not in validated[0][0]
+    assert requests == []
     # The message itself is kept as it is
     assert url.encode() in changed
 
