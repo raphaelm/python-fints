@@ -978,6 +978,8 @@ class FinTS3Client:
         Only the given values are changed, all values that are ``None`` are kept. The SEPA pain message of the
         standing order is changed accordingly, keeping its schema (see ``modify_sepa_transfer_pain``).
         Which values may be changed is decided by the bank.
+        If both the recipient name and the IBAN differ from the existing ones, the remaining data of the old recipient
+        (e.g. the address) is removed.
 
         :param account: SEPAAccount the standing order belongs to.
         :param standing_order: HICDB object of the standing order, as returned by ``get_standing_orders``.

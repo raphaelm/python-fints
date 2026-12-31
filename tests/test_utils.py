@@ -281,6 +281,89 @@ def test_modify_sepa_transfer_pain_ignores_schema_location(validated):
     assert url.encode() in changed
 
 
+def _add_recipient_details(pain):
+    # Address, identification and country of the recipient, agent account and ultimate creditor, plus an address of
+    # the debtor that must never be touched
+    from lxml import etree
+
+    root = etree.fromstring(pain)
+    namespace = etree.QName(root).namespace
+
+    def element(xml):
+        return etree.fromstring('<x xmlns="{}">{}</x>'.format(namespace, xml))[0]
+
+    def first(name):
+        return root.xpath('//*[local-name()="{}"]'.format(name))[0]
+
+    address = '<PstlAdr><Ctry>DE</Ctry><AdrLine>{}</AdrLine></PstlAdr>'
+    first('Dbtr').append(element(address.format('Sender Street 1')))
+    creditor = first('Cdtr')
+    creditor.append(element(address.format('Old Street 1')))
+    creditor.append(element('<Id><OrgId><Othr><Id>OLD-ID</Id></Othr></OrgId></Id>'))
+    creditor.append(element('<CtryOfRes>DE</CtryOfRes>'))
+    creditor.addprevious(element('<CdtrAgtAcct><Id><IBAN>DE02500105170137075030</IBAN></Id></CdtrAgtAcct>'))
+    first('CdtrAcct').addnext(element('<UltmtCdtr><Nm>Old Ultimate</Nm></UltmtCdtr>'))
+    return etree.tostring(root, xml_declaration=True, encoding='UTF-8')
+
+
+def _get_recipient_details(pain):
+    from lxml import etree
+
+    root = etree.fromstring(pain)
+    creditor = root.xpath('//*[local-name()="Cdtr"]')[0]
+    return [etree.QName(e).localname for e in creditor] + [
+        name for name in ('UltmtCdtr', 'CdtrAgtAcct') if root.xpath('//*[local-name()="{}"]'.format(name))
+    ]
+
+
+@pytest.mark.parametrize("version", ['pain.001.001.03', 'pain.001.001.09'])
+@pytest.mark.parametrize("name, iban, is_new", [
+    ('New Receiver', 'DE02120300000000202051', True),
+    # Only one of them differs, the other one is given unchanged or not at all
+    ('Test Reciever', 'DE111234567800000002', False),
+    ('Test Receiver', 'DE02120300000000202051', False),
+    ('New Receiver', None, False),
+    (None, 'DE02120300000000202051', False),
+    # Nothing differs
+    ('Test Receiver', 'DE111234567800000002', False),
+    (None, None, False),
+])
+def test_modify_sepa_transfer_pain_new_recipient(version, name, iban, is_new):
+    from decimal import Decimal
+    from sepaxml.validation import try_valid_xml
+    from fints.utils import modify_sepa_transfer_pain, parse_sepa_transfer_pain
+
+    original = _add_recipient_details(_make_pain(version))
+    try_valid_xml(original, version)
+    details = ['Nm', 'PstlAdr', 'Id', 'CtryOfRes', 'UltmtCdtr', 'CdtrAgtAcct']
+    assert _get_recipient_details(original) == details
+
+    changed = modify_sepa_transfer_pain(original, amount=Decimal('30'), recipient_name=name, iban=iban,
+                                        bic='COBADEFFXXX')
+    try_valid_xml(changed, version)
+    assert _get_recipient_details(changed) == (['Nm'] if is_new else details)
+    assert b'Sender Street 1' in changed
+
+    payment = parse_sepa_transfer_pain(changed)
+    assert payment.recipient_name == (name or 'Test Receiver')
+    assert payment.iban == (iban or 'DE111234567800000002')
+    assert payment.bic == 'COBADEFFXXX'
+
+
+@pytest.mark.parametrize("old_iban, new_iban", [
+    ('DE11 1234 5678 0000 0002', 'DE111234567800000002'),
+    ('DE111234567800000002', 'DE11 1234 5678 0000 0002'),
+])
+def test_modify_sepa_transfer_pain_compares_iban_without_spaces(old_iban, new_iban):
+    from fints.utils import modify_sepa_transfer_pain
+
+    # No schema check for this version, an IBAN with spaces is not valid
+    pain = _add_recipient_details(_make_pain('pain.001.001.03')).replace(b'pain.001.001.03', b'pain.001.003.03')
+    pain = pain.replace(b'DE111234567800000002', old_iban.encode())
+    changed = modify_sepa_transfer_pain(pain, recipient_name='New Receiver', iban=new_iban)
+    assert _get_recipient_details(changed) == _get_recipient_details(pain)
+
+
 @pytest.mark.parametrize("version", ['pain.001.001.03', 'pain.001.001.09'])
 def test_parse_sepa_transfer_pain(version):
     from decimal import Decimal

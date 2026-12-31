@@ -67,6 +67,9 @@ def modify_sepa_transfer_pain(pain_message, amount=None, reason=None, recipient_
     gets a new message id and creation timestamp, and the control sums are updated to a new amount. If the IBAN
     is changed without giving a BIC, an existing BIC of the recipient is removed.
 
+    If both the recipient name and the IBAN differ from the existing ones, the payment goes to a new recipient, and
+    the remaining data of the old one is removed (address and other details, ultimate creditor, agent account).
+
     The changed message is checked against its schema (pain.001.001.03, .09, .10 and .11 only). The check is
     skipped if the original message does not comply with the schema either.
 
@@ -124,6 +127,17 @@ def modify_sepa_transfer_pain(pain_message, amount=None, reason=None, recipient_
                     remittance.remove(element)
                 if len(remittance) == 0:
                     tx.remove(remittance)
+
+    # Compare before anything is overwritten, unchanged values may be given as well
+    if recipient_name is not None and iban is not None:
+        old_name = (find(tx, 'Cdtr/Nm')[0].text or '').strip()
+        old_iban = find(tx, 'CdtrAcct/Id/IBAN')[0].text or ''
+        if recipient_name.strip() != old_name and ''.join(iban.split()) != ''.join(old_iban.split()):
+            creditor = find(tx, 'Cdtr')[0]
+            for element in creditor.xpath('./*[local-name()!="Nm"]'):
+                creditor.remove(element)
+            for element in find(tx, 'UltmtCdtr') + find(tx, 'CdtrAgtAcct'):
+                tx.remove(element)
 
     if recipient_name is not None:
         find(tx, 'Cdtr/Nm')[0].text = recipient_name
