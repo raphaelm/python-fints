@@ -182,6 +182,105 @@ def test_modify_sepa_transfer_pain_write_back_reason(version):
     assert parse_sepa_transfer_pain(pain).reason == 'Miete Vertrag 7'
 
 
+@pytest.fixture
+def validated(monkeypatch):
+    # Records the (message, version) pairs passed to the schema validation, which is still executed
+    import fints.utils
+
+    calls = []
+    original = fints.utils.try_valid_xml
+
+    def try_valid_xml(xml, version):
+        calls.append((xml, version))
+        return original(xml, version)
+
+    monkeypatch.setattr(fints.utils, 'try_valid_xml', try_valid_xml)
+    return calls
+
+
+@pytest.mark.parametrize("version", ['pain.001.001.03', 'pain.001.001.09', 'pain.001.001.10', 'pain.001.001.11'])
+def test_modify_sepa_transfer_pain_rejects_invalid_result(version):
+    import traceback
+    from fints.utils import modify_sepa_transfer_pain
+
+    # sepaxml cannot create all of these versions, but they only differ in the namespace here
+    pain = _make_pain('pain.001.001.03' if version == 'pain.001.001.03' else 'pain.001.001.09')
+    pain = pain.replace(b'pain.001.001.09', version.encode())
+    assert modify_sepa_transfer_pain(pain, reason='x' * 140)
+
+    with pytest.raises(ValueError) as excinfo:
+        modify_sepa_transfer_pain(pain, reason='Secret reason ' * 15)
+
+    # No account data, neither in the message nor in a chained exception
+    assert excinfo.value.__cause__ is None and excinfo.value.__context__ is None
+    text = ''.join(traceback.format_exception_only(excinfo.value))
+    for secret in ('Secret', 'DE111234567800000001', 'DE111234567800000002', 'Test Receiver', 'Test Sender'):
+        assert secret not in text
+
+
+@pytest.mark.parametrize("namespace", [
+    'urn:iso:std:iso:20022:tech:xsd:pain.001.003.03',
+    'urn:iso:std:iso:20022:tech:xsd:pain.008.001.02',
+    'urn:iso:std:iso:20022:tech:xsd:../schemas/pain.001.001.03',
+    'http://example.invalid/pain.001.001.03',
+])
+def test_modify_sepa_transfer_pain_only_validates_known_versions(validated, namespace):
+    from fints.utils import modify_sepa_transfer_pain
+
+    original = _make_pain('pain.001.001.03')
+    pain = original.replace(b'urn:iso:std:iso:20022:tech:xsd:pain.001.001.03', namespace.encode())
+    changed = modify_sepa_transfer_pain(pain, reason='x' * 200)
+    assert _get_remittance(changed) == [[('Ustrd', 'x' * 200)]]
+    assert validated == []
+
+    modify_sepa_transfer_pain(original, reason='New reason')
+    assert [version for _, version in validated] == ['pain.001.001.03']
+
+
+def test_modify_sepa_transfer_pain_accepts_invalid_original(validated):
+    from fints.utils import modify_sepa_transfer_pain
+
+    pain = _remove_from_pain(_make_pain('pain.001.001.03'), 'PmtMtd')
+    changed = modify_sepa_transfer_pain(pain, reason='New reason')
+    assert _get_remittance(changed) == [[('Ustrd', 'New reason')]]
+    assert validated
+
+
+def test_modify_sepa_transfer_pain_ignores_schema_location(validated):
+    import http.server
+    import threading
+    from lxml import etree
+    from fints.utils import modify_sepa_transfer_pain
+
+    requests = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            self.send_error(404)
+
+    server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = 'http://127.0.0.1:{}/schema.xsd'.format(server.server_address[1])
+        xsi = '{http://www.w3.org/2001/XMLSchema-instance}'
+        root = etree.fromstring(_make_pain('pain.001.001.03'))
+        for element in (root, root[0]):
+            element.set(xsi + 'schemaLocation', '{} {} urn:other {}'.format(etree.QName(root).namespace, url, url))
+            element.set(xsi + 'noNamespaceSchemaLocation', url)
+        changed = modify_sepa_transfer_pain(etree.tostring(root), reason='New reason')
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert requests == []
+    # xmlschema has an option to follow the locations, so it must not even see them
+    assert len(validated) == 1
+    assert b'chemaLocation' not in validated[0][0]
+    # The message itself is kept as it is
+    assert url.encode() in changed
+
+
 @pytest.mark.parametrize("version", ['pain.001.001.03', 'pain.001.001.09'])
 def test_parse_sepa_transfer_pain(version):
     from decimal import Decimal

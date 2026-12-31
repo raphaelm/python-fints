@@ -1001,6 +1001,7 @@ class FinTS3Client:
         :return: Returns either a NeedRetryResponse or NeedVOPResponse or TransactionResponse
             (with data['task_id'] and data['task_id_old'] set, if available). Banks may process the change
             asynchronously, so it can take a while until it is visible in ``get_standing_orders``.
+        :raises ValueError: If a new value makes the pain message invalid. Nothing is sent to the bank in this case.
         """
         details = standing_order.standing_order_details
         if remove_last_execution_date:
