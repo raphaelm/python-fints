@@ -982,7 +982,8 @@ class FinTS3Client:
         :param account: SEPAAccount the standing order belongs to.
         :param standing_order: HICDB object of the standing order, as returned by ``get_standing_orders``.
         :param amount: New amount as a ``Decimal``
-        :param reason: New transfer reason
+        :param reason: New transfer reason. Replaces the whole remittance information, including multiple reason
+            lines and structured references. An empty string removes the reason, but keeps structured references.
         :param recipient_name: New recipient name
         :param iban: New recipient IBAN. If no ``bic`` is given, an existing recipient BIC is removed.
         :param bic: New recipient BIC

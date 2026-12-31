@@ -37,7 +37,8 @@ def modify_sepa_transfer_pain(pain_message, amount=None, reason=None, recipient_
 
     :param pain_message: pain.001 message as ``bytes`` or ``str``
     :param amount: New amount as a ``Decimal``
-    :param reason: New transfer reason
+    :param reason: New transfer reason. Replaces the whole remittance information, including multiple reason lines
+        and structured references. An empty string removes the reason, but keeps structured references.
     :param recipient_name: New recipient name
     :param iban: New recipient IBAN
     :param bic: New recipient BIC
@@ -73,11 +74,20 @@ def modify_sepa_transfer_pain(pain_message, amount=None, reason=None, recipient_
             ctrl_sum.text = amount
 
     if reason is not None:
-        purpose = find(tx, 'RmtInf/Ustrd')
-        if purpose:
-            purpose[0].text = reason
+        remittances = find(tx, 'RmtInf')
+        if reason:
+            remittance = remittances[0] if remittances else new_element(tx, 'RmtInf')
+            for element in remittances[1:]:
+                tx.remove(element)
+            for element in list(remittance):
+                remittance.remove(element)
+            new_element(remittance, 'Ustrd').text = reason
         else:
-            new_element(new_element(tx, 'RmtInf'), 'Ustrd').text = reason
+            for remittance in remittances:
+                for element in find(remittance, 'Ustrd'):
+                    remittance.remove(element)
+                if len(remittance) == 0:
+                    tx.remove(remittance)
 
     if recipient_name is not None:
         find(tx, 'Cdtr/Nm')[0].text = recipient_name

@@ -105,6 +105,83 @@ def test_modify_sepa_transfer_pain(version, bic_tag):
         modify_sepa_transfer_pain(_make_pain(version, payments=2), amount=Decimal('1'))
 
 
+def _set_remittance(pain, unstructured=(), references=()):
+    from lxml import etree
+
+    root = etree.fromstring(pain)
+    remittance = root.xpath('//*[local-name()="RmtInf"]')[0]
+    namespace = etree.QName(root).namespace
+    for element in list(remittance):
+        remittance.remove(element)
+    for text in unstructured:
+        etree.SubElement(remittance, '{%s}Ustrd' % namespace).text = text
+    for reference in references:
+        structured = etree.SubElement(remittance, '{%s}Strd' % namespace)
+        creditor_reference = etree.SubElement(structured, '{%s}CdtrRefInf' % namespace)
+        etree.SubElement(creditor_reference, '{%s}Ref' % namespace).text = reference
+    return etree.tostring(root, xml_declaration=True, encoding='UTF-8')
+
+
+def _get_remittance(pain):
+    # One list of (tag, text) per RmtInf element
+    from lxml import etree
+
+    return [[(etree.QName(e).localname, ''.join(e.itertext())) for e in remittance]
+            for remittance in etree.fromstring(pain).xpath('//*[local-name()="RmtInf"]')]
+
+
+@pytest.mark.parametrize("version", ['pain.001.001.03', 'pain.001.001.09'])
+@pytest.mark.parametrize("unstructured, references, reason, expected", [
+    # New reason: exactly one Ustrd, everything else is replaced
+    (['Miete', 'Vertrag 7'], [], 'New reason', [[('Ustrd', 'New reason')]]),
+    ([], ['RF18539007547034'], 'New reason', [[('Ustrd', 'New reason')]]),
+    (['Miete', 'Vertrag 7'], ['RF18539007547034'], 'New reason', [[('Ustrd', 'New reason')]]),
+    # Empty reason: Ustrd is removed, Strd is kept
+    (['Miete'], [], '', []),
+    (['Miete', 'Vertrag 7'], [], '', []),
+    ([], ['RF18539007547034'], '', [[('Strd', 'RF18539007547034')]]),
+    (['Miete', 'Vertrag 7'], ['RF18539007547034'], '', [[('Strd', 'RF18539007547034')]]),
+    # No reason: unchanged
+    (['Miete', 'Vertrag 7'], [], None, [[('Ustrd', 'Miete'), ('Ustrd', 'Vertrag 7')]]),
+    ([], ['RF18539007547034'], None, [[('Strd', 'RF18539007547034')]]),
+])
+def test_modify_sepa_transfer_pain_remittance(version, unstructured, references, reason, expected):
+    from decimal import Decimal
+    from sepaxml.validation import try_valid_xml
+    from fints.utils import modify_sepa_transfer_pain
+
+    original = _set_remittance(_make_pain(version), unstructured, references)
+    changed = modify_sepa_transfer_pain(original, amount=Decimal('30'), reason=reason)
+    try_valid_xml(changed, version)
+    assert _get_remittance(changed) == expected
+
+
+@pytest.mark.parametrize("version", ['pain.001.001.03', 'pain.001.001.09'])
+def test_modify_sepa_transfer_pain_empty_reason_without_remittance(version):
+    from sepaxml.validation import try_valid_xml
+    from fints.utils import modify_sepa_transfer_pain
+
+    changed = modify_sepa_transfer_pain(_remove_from_pain(_make_pain(version), 'RmtInf'), reason='')
+    try_valid_xml(changed, version)
+    assert _get_remittance(changed) == []
+
+
+@pytest.mark.parametrize("version", ['pain.001.001.03', 'pain.001.001.09'])
+def test_modify_sepa_transfer_pain_write_back_reason(version):
+    from sepaxml.validation import try_valid_xml
+    from fints.utils import modify_sepa_transfer_pain, parse_sepa_transfer_pain
+
+    pain = _set_remittance(_make_pain(version), ['Miete', 'Vertrag 7'])
+    for _ in range(2):
+        payment = parse_sepa_transfer_pain(pain)
+        assert payment.reason == 'Miete Vertrag 7'
+        pain = modify_sepa_transfer_pain(pain, amount=payment.amount.amount, reason=payment.reason,
+                                         recipient_name=payment.recipient_name, iban=payment.iban, bic=payment.bic,
+                                         endtoend_id=payment.endtoend_id)
+        try_valid_xml(pain, version)
+    assert parse_sepa_transfer_pain(pain).reason == 'Miete Vertrag 7'
+
+
 @pytest.mark.parametrize("version", ['pain.001.001.03', 'pain.001.001.09'])
 def test_parse_sepa_transfer_pain(version):
     from decimal import Decimal
