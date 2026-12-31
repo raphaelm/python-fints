@@ -389,6 +389,27 @@ def test_modify_sepa_transfer_pain_does_not_load_schemas_for_supplementary_data(
     assert lookups == []
 
 
+@pytest.mark.parametrize("has_remittance", [True, False])
+def test_modify_sepa_transfer_pain_reason_before_supplementary_data(has_remittance):
+    from lxml import etree
+    from sepaxml.validation import try_valid_xml
+    from fints.utils import modify_sepa_transfer_pain
+
+    pain = _make_pain('pain.001.001.09')
+    if not has_remittance:
+        pain = _remove_from_pain(pain, 'RmtInf')
+    data = b'<SplmtryData><Envlp><x xmlns="urn:example"/></Envlp></SplmtryData>'
+    pain = pain.replace(b'</CdtTrfTxInf>', data * 2 + b'</CdtTrfTxInf>')
+    try_valid_xml(pain, 'pain.001.001.09')
+
+    changed = modify_sepa_transfer_pain(pain, reason='New reason')
+    # Check the complete message, modify_sepa_transfer_pain() does not validate supplementary data
+    try_valid_xml(changed, 'pain.001.001.09')
+    assert _get_remittance(changed) == [[('Ustrd', 'New reason')]]
+    payment = etree.fromstring(changed).xpath('//*[local-name()="CdtTrfTxInf"]')[0]
+    assert [etree.QName(e).localname for e in payment][-3:] == ['RmtInf', 'SplmtryData', 'SplmtryData']
+
+
 @pytest.mark.parametrize("version", ['pain.001.001.03', 'pain.001.001.09'])
 def test_modify_sepa_transfer_pain_accepts_unknown_xsi_type(version):
     from decimal import Decimal

@@ -118,7 +118,10 @@ def modify_sepa_transfer_pain(pain_message, amount=None, reason=None, recipient_
     if reason is not None:
         remittances = find(tx, 'RmtInf')
         if reason:
-            remittance = remittances[0] if remittances else new_element(tx, 'RmtInf')
+            # RmtInf is the last element of a payment, except for SplmtryData
+            supplementary = find(tx, 'SplmtryData')
+            index = tx.index(supplementary[0]) if supplementary else None
+            remittance = remittances[0] if remittances else new_element(tx, 'RmtInf', index)
             for element in remittances[1:]:
                 tx.remove(element)
             for element in list(remittance):
