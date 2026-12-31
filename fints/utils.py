@@ -46,6 +46,13 @@ def _is_valid_sepa_transfer_pain(pain_message):
     if version is None:
         return None
 
+    # Never let the message choose what is loaded: attributes with a namespace (xsi:schemaLocation, xsi:type) do not
+    # belong to pain.001, and SplmtryData may hold any element, for which xmlschema may load a schema from the web
+    for element in root.iter(etree.Element):
+        for name in [name for name in element.attrib if name.startswith('{')]:
+            del element.attrib[name]
+    for element in root.xpath('//*[local-name()="SplmtryData"]'):
+        element.getparent().remove(element)
     try:
         try_valid_xml(etree.tostring(root, xml_declaration=True, encoding='UTF-8'), version)
     except ValidationError:

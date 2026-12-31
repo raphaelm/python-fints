@@ -362,6 +362,53 @@ def test_modify_sepa_transfer_pain_compares_iban_without_spaces(old_iban, new_ib
     assert _get_recipient_details(changed) == _get_recipient_details(pain)
 
 
+@pytest.mark.parametrize("namespace", ['http://www.w3.org/1999/xhtml', 'http://www.w3.org/1999/xlink'])
+def test_modify_sepa_transfer_pain_does_not_load_schemas_for_supplementary_data(monkeypatch, namespace):
+    import socket
+    from decimal import Decimal
+    from fints.utils import modify_sepa_transfer_pain
+
+    lookups = []
+
+    def getaddrinfo(host, *args, **kwargs):
+        lookups.append(host)
+        raise OSError('No network access in tests')
+
+    monkeypatch.setattr(socket, 'getaddrinfo', getaddrinfo)
+
+    # xmlschema knows web addresses of the schemas for these namespaces
+    data = '<SplmtryData><Envlp><x xmlns="{}"/></Envlp></SplmtryData>'.format(namespace).encode()
+    pain = _make_pain('pain.001.001.09').replace(b'</CdtTrfTxInf>', data + b'</CdtTrfTxInf>')
+    changed = modify_sepa_transfer_pain(pain, amount=Decimal('30'))
+    assert lookups == []
+    assert data in changed
+
+    # The rest of the message is still checked
+    with pytest.raises(ValueError):
+        modify_sepa_transfer_pain(pain, reason='x' * 200)
+    assert lookups == []
+
+
+@pytest.mark.parametrize("version", ['pain.001.001.03', 'pain.001.001.09'])
+def test_modify_sepa_transfer_pain_accepts_unknown_xsi_type(version):
+    from decimal import Decimal
+    from lxml import etree
+    from fints.utils import modify_sepa_transfer_pain
+
+    xsi_type = '{http://www.w3.org/2001/XMLSchema-instance}type'
+    root = etree.fromstring(_make_pain(version))
+    root.xpath('//*[local-name()="RmtInf"]')[0].set(xsi_type, 'Unknown')
+    pain = etree.tostring(root)
+
+    changed = etree.fromstring(modify_sepa_transfer_pain(pain, amount=Decimal('30')))
+    assert changed.xpath('//*[local-name()="InstdAmt"]')[0].text == '30.00'
+    assert changed.xpath('//*[local-name()="RmtInf"]')[0].get(xsi_type) == 'Unknown'
+
+    # The rest of the message is still checked
+    with pytest.raises(ValueError):
+        modify_sepa_transfer_pain(pain, reason='x' * 200)
+
+
 @pytest.mark.parametrize("version", ['pain.001.001.03', 'pain.001.001.09'])
 def test_parse_sepa_transfer_pain(version):
     from decimal import Decimal
