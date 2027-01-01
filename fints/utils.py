@@ -5,12 +5,14 @@ import threading
 import zlib
 from contextlib import contextmanager
 from datetime import datetime
+from html.entities import html5
 try:
     from enum import Enum, EnumType
 except ImportError:
     from enum import Enum, EnumMeta as EnumType
 
 import mt940.models
+import nh3
 
 from .models import Holding
 
@@ -74,6 +76,37 @@ def decompress_datablob(magic: bytes, blob: bytes, obj: object = None):
         setfunc(data)
     else:
         return blob_version, data
+
+
+def clean_challenge_html(text: str, tags=()) -> str:
+    """Return a TAN challenge as HTML that is safe to embed in a page.
+
+    The given tags are kept without their attributes. Everything else is shown as text, because the user has to see
+    all of what the bank says: nh3 alone would remove unknown tags, and with them text like ``<info@example.org>``.
+
+    :param text: Challenge as received by the bank
+    :param tags: Names of the allowed tags, in lower case
+    :return: HTML with no other tags than the given ones
+    """
+    def normalize_reference(match):
+        name = match.group(1)
+        if name and (name.startswith('#') or name in html5):
+            return match.group()
+        return '&amp;' + match.group()[1:]
+
+    def normalize_tag(match):
+        slash, name = match.groups()
+        if name and name.lower() in tags:
+            return '<{}{}>'.format(slash, name)
+        return '&lt;' + match.group()[1:]
+
+    # HTML parsers also accept some references without a semicolon: "KUNST&REGION" would become "KUNST®ION"
+    text = re.sub(r'&(#[0-9]+;|#[xX][0-9a-fA-F]+;|[a-zA-Z0-9]+;)?', normalize_reference, text)
+    # Only the whitespace of HTML ends the name of a tag, \s has more, e.g. the no-break space
+    text = re.sub(r'<(?:(/?)([a-zA-Z]+)(?:[ \t\n\f\r/][^<>]*)?>)?', normalize_tag, text)
+    # nh3 closes open tags and makes sure that nothing else gets through. Without '*', it would allow the attributes
+    # "lang" and "title" on every tag.
+    return nh3.clean(text, tags=set(tags), attributes={'*': set()})
 
 
 class SubclassesMixin:

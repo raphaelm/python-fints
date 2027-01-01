@@ -56,7 +56,7 @@ The ``challenge`` attribute will contain human-readable instructions on how to p
 
 The ``challenge_html`` attribute will possibly contain a nicer, formatted, HTML version of the challenge text
 that you should prefer if your primary interface can render HTML. The contents are guaranteed to be proper and
-clean (by using the `bleach` library): They can be used with `mark_safe` in Django.
+clean (by using the `nh3` library): They can be used with `mark_safe` in Django.
 
 The ``challenge_hhduc`` attribute will contain the challenge to be used with a TAN generator device using the
 Hand Held Device Unidirectional Coupling specification (such as a Flicker-Code).

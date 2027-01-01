@@ -25,7 +25,7 @@ classifiers = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-  "bleach",
+  "nh3>=0.3,<1",
   "mt-940",
   "requests",
   "sepaxml~=2.7",

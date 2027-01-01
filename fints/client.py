@@ -7,7 +7,6 @@ from contextlib import contextmanager
 from decimal import Decimal
 from enum import Enum
 
-import bleach
 from sepaxml import SepaTransfer
 
 from . import version
@@ -43,7 +42,7 @@ from .segments.transfer import HKCCM1, HKCCS1, HKIPZ1, HKIPM1
 from .types import SegmentSequence
 from .utils import (
     MT535_Miniparser, Password, SubclassesMixin,
-    compress_datablob, decompress_datablob, mt940_to_array,
+    clean_challenge_html, compress_datablob, decompress_datablob, mt940_to_array,
 )
 
 logger = logging.getLogger(__name__)
@@ -1240,13 +1239,12 @@ class NeedTANResponse(NeedRetryResponse):
             self.challenge = self.challenge[12:]
 
         if self.tan_request_structured:
-            self.challenge_html = bleach.clean(
+            self.challenge_html = clean_challenge_html(
                 self.challenge,
-                tags=['br', 'p', 'b', 'i', 'u', 'ul', 'ol', 'li'],
-                attributes={},
+                tags={'br', 'p', 'b', 'i', 'u', 'ul', 'ol', 'li'},
             )
         else:
-            self.challenge_html = bleach.clean(self.challenge, tags=[])
+            self.challenge_html = clean_challenge_html(self.challenge)
 
 
 # Note: Implementing HKTAN#6 implies support for Strong Customer Authentication (SCA)
